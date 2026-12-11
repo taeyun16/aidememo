@@ -138,7 +138,7 @@ jobs:
 
       # setup-node may write an empty _authToken placeholder; that makes npm
       # skip the OIDC exchange and fail with a permission-shaped 404. Strip it
-      # so trusted publishing can run. Do not set NODE_AUTH_TOKEN / NPM_TOKEN.
+      # so trusted publishing can run. Do not reintroduce classic publish tokens.
       - name: prefer npm OIDC over empty token placeholder
         shell: bash
         run: |
@@ -167,7 +167,6 @@ jobs:
             console.log(`Removed _authToken from ${file}`);
           }
           NODE
-          unset NODE_AUTH_TOKEN NPM_TOKEN || true
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
@@ -239,7 +238,6 @@ jobs:
             console.log(`Removed _authToken from ${file}`);
           }
           NODE
-          unset NODE_AUTH_TOKEN NPM_TOKEN || true
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
