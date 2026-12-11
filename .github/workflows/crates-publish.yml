@@ -1,10 +1,8 @@
 name: Rust crates publish
 
 on:
-  workflow_run:
-    workflows: ["auto tag and release"]
+  push:
     branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -36,8 +34,10 @@ jobs:
   prepare:
     name: resolve release target
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       should_run: ${{ steps.resolve.outputs.should_run }}
@@ -58,6 +58,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          COMMIT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -77,14 +78,8 @@ jobs:
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           TAG="v${VERSION}"
 
-          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            echo "Tag ${TAG} does not exist; skipping crates.io publish."
-            write_outputs "$VERSION" "false" "false"
-            exit 0
-          fi
-
-          if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release ${TAG} is not published yet; skipping crates.io publish."
+          if ! python3 scripts/changelog-release-check.py "$VERSION" >/dev/null 2>&1; then
+            echo "CHANGELOG.md is not in cut release state for ${VERSION}; skipping crates.io publish."
             write_outputs "$VERSION" "false" "false"
             exit 0
           fi
@@ -102,8 +97,25 @@ jobs:
             exit 0
           fi
 
-          echo "Release ${TAG} is ready and needs crates.io upload (core=${core_code}, cli=${cli_code})."
-          write_outputs "$VERSION" "true" "true"
+          for attempt in $(seq 1 80); do
+            git fetch --tags origin --force --quiet || true
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+              && gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release ${TAG} is ready and needs crates.io upload (attempt ${attempt}/80, core=${core_code}, cli=${cli_code})."
+              write_outputs "$VERSION" "true" "true"
+              exit 0
+            fi
+            ci_state="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$COMMIT_SHA" --limit 1 --json status,conclusion --jq '.[0] | "\(.status):\(.conclusion)"' 2>/dev/null || true)"
+            if [[ "$ci_state" == completed:* && "$ci_state" != "completed:success" ]]; then
+              echo "CI for ${COMMIT_SHA} ended with ${ci_state}; skipping crates.io publish."
+              write_outputs "$VERSION" "false" "false"
+              exit 0
+            fi
+            echo "Waiting for GitHub Release ${TAG} before crates.io publish (attempt ${attempt}/80)..."
+            sleep 15
+          done
+          echo "Timed out waiting for GitHub Release ${TAG}" >&2
+          exit 1
 
   publish:
     name: publish Rust crates

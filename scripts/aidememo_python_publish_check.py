@@ -12,6 +12,10 @@ def fail(message: str) -> None:
 
 
 def check_wheel(path: Path, version: str) -> None:
+    if "-linux_" in path.name:
+        fail(
+            f"{path.name}: bare linux platform tag is rejected by PyPI; expected manylinux or musllinux"
+        )
     with zipfile.ZipFile(path) as wheel:
         names = set(wheel.namelist())
         metadata_paths = [

@@ -201,7 +201,8 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     workflow = ROOT / ".github" / "workflows" / "aidememo-napi-publish.yml"
     text = read(workflow)
     require_contains(failures, text, "name: aidememo-napi publish", f"{label} workflow name")
-    require_contains(failures, text, "workflow_run:", f"{label} auto-release trigger")
+    require_contains(failures, text, "push:", f"{label} auto-release trigger")
+    require_contains(failures, text, "branches: [main]", f"{label} main branch trigger")
     require_contains(failures, text, "workflow_dispatch:", f"{label} manual trigger")
     require_regex(failures, text, r"^\s+version:\s*$", f"{label} version input")
     require_regex(failures, text, r"^\s+dry_run:\s*$", f"{label} dry-run input")
@@ -266,7 +267,8 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
         fail(failures, "Rust crates registry note", "crates-publish.yml is missing")
     else:
         rust_text = read(rust_workflow)
-        require_contains(failures, rust_text, "workflow_run:", "Rust crates auto-release trigger")
+        require_contains(failures, rust_text, "push:", "Rust crates auto-release trigger")
+        require_contains(failures, rust_text, "branches: [main]", "Rust crates main branch trigger")
         require_contains(failures, rust_text, "workflow_dispatch:", "Rust crates manual trigger")
         require_contains(failures, rust_text, "environment: crates-publish", "Rust crates environment")
         require_contains(failures, rust_text, "id-token: write", "Rust crates OIDC permission")
