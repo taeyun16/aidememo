@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+### Added
+
+- **Automated OIDC multi-registry publishing** — wired `.github/workflows/crates-publish.yml`, `.github/workflows/aidememo-python-publish.yml`, `.github/workflows/aidememo-agent-sdk-publish.yml` -> `.github/workflows/hermes-aidememo-publish.yml`, and `.github/workflows/aidememo-napi-publish.yml` via `workflow_run` on `main` after `.github/workflows/auto-release.yml`, with registry version idempotency guards and crates.io sparse-index dependency polling (`aidememo-core` -> `aidememo-cli`).
+
+### Fixed
+
+- **Self-contained `aidememo-cli` Rex Lua assets for `crates.io`** — mirrored `aidememo.lua` and `aidememo-events.lua` under `crates/aidememo-cli/assets/rex/`, added byte-parity enforcement in `build.rs`, switched `dispatch/mod.rs` away from `../../plugins/rex/` relative includes outside the crate root, and added an asset self-containment check to `scripts/cargo-package-readiness.sh`.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

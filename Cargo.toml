@@ -15,7 +15,7 @@ authors = ["AideMemo Team"]
 description = "AideMemo: local-first memory SDK for coding agents"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/taeyun16/aidememo"
-version = "0.2.0"
+version = "0.2.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

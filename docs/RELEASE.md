@@ -191,7 +191,15 @@ Once the release PR passes remote CI and merges to `main`,
 2. It then invokes `.github/workflows/cli-release-assets.yml` via `workflow_call`
    to build the four native CLI archives plus `SHA256SUMS` and attach them to
    the GitHub Release.
-3. On normal non-release merges where `v<version>` already exists, the job exits
+3. Once `.github/workflows/auto-release.yml` succeeds, the five OIDC trusted
+   publisher workflows (`.github/workflows/crates-publish.yml`,
+   `.github/workflows/aidememo-python-publish.yml`,
+   `.github/workflows/aidememo-agent-sdk-publish.yml` ->
+   `.github/workflows/hermes-aidememo-publish.yml`, and
+   `.github/workflows/aidememo-napi-publish.yml`) trigger automatically via
+   `workflow_run` on `main`, skip versions already present on each registry, and
+   publish the new release version in dependency order.
+4. On normal non-release merges where `v<version>` already exists, the job exits
    immediately as a no-op.
 
 The canonical source release tag is `v<version>`, so the first public release
@@ -205,8 +213,9 @@ git push origin v0.1.0
 
 Package-specific tags such as `aidememo-python-v0.1.0` and
 `aidememo-napi-v0.1.0` are optional artifact or dry-run triggers. They do not
-replace the canonical `v0.1.0` source tag. Real PyPI and npm publishes remain
-manual workflow dispatches with an exact version input and approval environment.
+replace the canonical `v0.1.0` source tag. Automated OIDC publishes run via
+`workflow_run` on `main`, while manual `workflow_dispatch` dry-runs and retries
+remain available on every publish workflow.
 
 To rebuild or backfill assets for an existing release, dispatch **CLI release
 assets** with its exact tag, for example `v0.1.0`. Uploads use `--clobber`, so a
