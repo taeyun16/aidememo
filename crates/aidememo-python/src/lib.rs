@@ -14,7 +14,7 @@
 //! ```
 
 use aidememo_core::{
-    AideMemo, AideMemoError as CoreAideMemoError, Config, EntityId, EntityInput, EntityType,
+    AideMemo, AideMemoError as CoreAideMemoError, Config, EntityInput, EntityType, ErrorCategory,
     FactId, FactInput, FactListOpts, FactType, ListOpts, QueryOpts, RelationInput, RelationType,
     SearchOpts, TraverseDirection, TraverseOpts, WorkflowStartOpts,
 };
@@ -67,79 +67,24 @@ fn err<E: std::fmt::Display>(e: E) -> PyErr {
 
 fn map_err(e: CoreAideMemoError) -> PyErr {
     let message = format!("[{}] {e}", e.code());
-    match e {
-        CoreAideMemoError::EntityNotFound { .. }
-        | CoreAideMemoError::EntityIdNotFound(_)
-        | CoreAideMemoError::FactNotFound(_)
-        | CoreAideMemoError::RelationNotFound { .. }
-        | CoreAideMemoError::PathNotFound { .. } => PyErr::new::<AideMemoNotFoundError, _>(message),
-        CoreAideMemoError::InvalidInput(_)
-        | CoreAideMemoError::EntityAlreadyExists { .. }
-        | CoreAideMemoError::ConfigKeyNotFound(_)
-        | CoreAideMemoError::FrontmatterParse { .. }
-        | CoreAideMemoError::WikilinkParse { .. }
-        | CoreAideMemoError::CycleDetected { .. }
-        | CoreAideMemoError::SchemaVersionMismatch { .. }
-        | CoreAideMemoError::UnsupportedSchemaVersion(_) => {
-            PyErr::new::<AideMemoInvalidInputError, _>(message)
-        }
-        CoreAideMemoError::StoreOpen { .. }
-        | CoreAideMemoError::StoreRead { .. }
-        | CoreAideMemoError::StoreWrite { .. }
-        | CoreAideMemoError::TransactionBegin { .. }
-        | CoreAideMemoError::TransactionConflict
-        | CoreAideMemoError::FileRead(_, _)
-        | CoreAideMemoError::ConfigRead { .. }
-        | CoreAideMemoError::ConfigParse { .. } => PyErr::new::<AideMemoStoreError, _>(message),
-        CoreAideMemoError::ModelNotFound { .. }
-        | CoreAideMemoError::ModelDownloadFailed { .. }
-        | CoreAideMemoError::ModelLoadFailed { .. }
-        | CoreAideMemoError::ModelInferenceFailed(_)
-        | CoreAideMemoError::SearchFailed(_)
-        | CoreAideMemoError::IndexCorrupted(_) => PyErr::new::<AideMemoSearchError, _>(message),
-        _ => PyErr::new::<AideMemoError, _>(message),
+    match e.category() {
+        ErrorCategory::NotFound => PyErr::new::<AideMemoNotFoundError, _>(message),
+        ErrorCategory::InvalidInput => PyErr::new::<AideMemoInvalidInputError, _>(message),
+        ErrorCategory::Storage => PyErr::new::<AideMemoStoreError, _>(message),
+        ErrorCategory::Search => PyErr::new::<AideMemoSearchError, _>(message),
+        ErrorCategory::Internal => PyErr::new::<AideMemoError, _>(message),
     }
-}
-
-fn parse_entity_type(value: &str) -> Option<EntityType> {
-    Some(EntityType::parse(value))
-}
-
-fn parse_fact_type(value: &str) -> Option<FactType> {
-    Some(FactType::parse(value))
-}
-
-fn parse_direction(value: Option<&str>) -> TraverseDirection {
-    match value.map(|s| s.to_lowercase()).as_deref() {
-        Some("forward") => TraverseDirection::Forward,
-        Some("reverse") => TraverseDirection::Reverse,
-        _ => TraverseDirection::Both,
-    }
-}
-
-fn parse_entity_id(s: &str) -> PyResult<EntityId> {
-    EntityId::parse(s).ok_or_else(|| err(format!("invalid entity id: {s}")))
 }
 
 fn parse_fact_id(s: &str) -> PyResult<FactId> {
     FactId::parse(s).ok_or_else(|| err(format!("invalid fact id: {s}")))
 }
 
-fn attach_session_entity(
-    wiki: &AideMemo,
-    entity_ids: &mut Vec<EntityId>,
-    session_id: Option<&str>,
-    source_id: Option<&str>,
-) -> PyResult<()> {
-    let Some(session_id) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
-    let session_entity_id = wiki
-        .entity_get_scoped(session_id, source_id)
-        .map_err(map_err)?
-        .id;
-    if !entity_ids.contains(&session_entity_id) {
-        entity_ids.push(session_entity_id);
+fn reject_s3_uri(uri: &str, op: &str) -> PyResult<()> {
+    if aidememo_core::backup::is_s3_uri(uri) {
+        return Err(PyErr::new::<AideMemoInvalidInputError, _>(format!(
+            "S3 {op} requires the aidememo CLI built with `--features s3`"
+        )));
     }
     Ok(())
 }
@@ -180,25 +125,16 @@ fn fact_input_from_dict(
         .ok_or_else(|| err("each item needs a 'content' field"))?
         .extract()?;
 
-    let mut entity_ids = match dict_opt::<Vec<String>>(item, "entity_ids")? {
-        Some(names) => Some(
-            names
-                .iter()
-                .map(|s| parse_entity_id(s))
-                .collect::<PyResult<Vec<_>>>()?,
-        ),
-        None => None,
-    };
-
+    let raw_entity_ids = dict_opt::<Vec<String>>(item, "entity_ids")?;
     let fact_type = dict_opt::<String>(item, "fact_type")?
         .as_deref()
-        .and_then(parse_fact_type);
+        .map(FactType::parse);
     let item_session_id = dict_opt::<String>(item, "session_id")?;
     let session_id = item_session_id.as_deref().or(default_session_id);
-    let mut ids = entity_ids.take().unwrap_or_default();
     let source_id = dict_opt::<String>(item, "source_id")?;
-    attach_session_entity(wiki, &mut ids, session_id, source_id.as_deref())?;
-    let entity_ids = if ids.is_empty() { None } else { Some(ids) };
+    let entity_ids = wiki
+        .resolve_fact_entities(raw_entity_ids.as_deref(), session_id, source_id.as_deref())
+        .map_err(map_err)?;
 
     Ok(FactInput {
         content,
@@ -384,7 +320,7 @@ impl PyAideMemo {
         let opts = TraverseOpts {
             depth,
             relation_types: None,
-            direction: parse_direction(direction.as_deref()),
+            direction: TraverseDirection::parse(direction.as_deref()),
         };
         let result = self
             .0
@@ -423,7 +359,7 @@ impl PyAideMemo {
     ) -> PyResult<String> {
         let input = EntityInput {
             name,
-            entity_type: entity_type.as_deref().and_then(parse_entity_type),
+            entity_type: entity_type.as_deref().map(EntityType::parse),
             tags,
             aliases,
             source_page,
@@ -458,7 +394,7 @@ impl PyAideMemo {
         source_id: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         let opts = ListOpts {
-            entity_type: entity_type.as_deref().and_then(parse_entity_type),
+            entity_type: entity_type.as_deref().map(EntityType::parse),
             min_facts,
             limit,
             sort_by: Default::default(),
@@ -504,23 +440,17 @@ impl PyAideMemo {
         actor_id: Option<String>,
         session_id: Option<String>,
     ) -> PyResult<String> {
-        let mut ids = match entity_ids {
-            Some(ids) => ids
-                .iter()
-                .map(|s| parse_entity_id(s))
-                .collect::<PyResult<Vec<_>>>()?,
-            None => Vec::new(),
-        };
-        attach_session_entity(
-            &self.0,
-            &mut ids,
-            session_id.as_deref(),
-            source_id.as_deref(),
-        )?;
-        let entity_ids = if ids.is_empty() { None } else { Some(ids) };
+        let entity_ids = self
+            .0
+            .resolve_fact_entities(
+                entity_ids.as_deref(),
+                session_id.as_deref(),
+                source_id.as_deref(),
+            )
+            .map_err(map_err)?;
         let input = FactInput {
             content,
-            fact_type: fact_type.as_deref().and_then(parse_fact_type),
+            fact_type: fact_type.as_deref().map(FactType::parse),
             entity_ids,
             tags,
             source,
@@ -606,7 +536,7 @@ impl PyAideMemo {
             None => None,
         };
         let opts = FactListOpts {
-            fact_type: fact_type.as_deref().and_then(parse_fact_type),
+            fact_type: fact_type.as_deref().map(FactType::parse),
             entity_id,
             min_confidence,
             limit,
@@ -697,7 +627,7 @@ impl PyAideMemo {
         direction: Option<String>,
         source_id: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        let dir = parse_direction(direction.as_deref());
+        let dir = TraverseDirection::parse(direction.as_deref());
         let relations = self
             .0
             .relations_get_scoped(&entity, dir, source_id.as_deref())
@@ -741,14 +671,9 @@ impl PyAideMemo {
         destination: String,
         base: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        if aidememo_core::backup::is_s3_uri(&destination)
-            || base
-                .as_deref()
-                .is_some_and(aidememo_core::backup::is_s3_uri)
-        {
-            return Err(PyErr::new::<AideMemoInvalidInputError, _>(
-                "S3 branch push requires the aidememo CLI built with `--features s3`",
-            ));
+        reject_s3_uri(&destination, "branch push")?;
+        if let Some(base_uri) = base.as_deref() {
+            reject_s3_uri(base_uri, "branch push")?;
         }
         let base_manifest = match base.as_deref() {
             Some(path) => Some(
@@ -776,11 +701,7 @@ impl PyAideMemo {
         source: String,
         branch: Option<String>,
     ) -> PyResult<Py<PyAny>> {
-        if aidememo_core::backup::is_s3_uri(&source) {
-            return Err(PyErr::new::<AideMemoInvalidInputError, _>(
-                "S3 branch merge requires the aidememo CLI built with `--features s3`",
-            ));
-        }
+        reject_s3_uri(&source, "branch merge")?;
         let report = aidememo_core::branch::merge_local_branches_for_wiki(
             &self.0,
             Path::new(&source),

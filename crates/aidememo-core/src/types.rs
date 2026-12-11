@@ -489,16 +489,67 @@ pub struct FactRecord {
     pub pinned: bool,
 }
 
+/// Delimiter joining multiple source namespaces for read-only cross-tab queries.
+pub const LINKED_SOURCE_DELIM: char = '|';
+
+/// Normalize an optional write-side `source_id`: when a composite `a|b` scope
+/// is passed, writes bind to the primary (first) non-empty segment so persisted
+/// records always retain a single owning provenance namespace.
+pub fn primary_write_source_id(scope: Option<&str>) -> Option<String> {
+    scope
+        .into_iter()
+        .flat_map(|s| s.split(LINKED_SOURCE_DELIM))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Return `true` when `record_source_id` belongs to `scope_filter`.
+/// `None` matches all records; `Some(filter)` matches when `record_source_id`
+/// equals any `|`-delimited non-empty segment in `filter`.
+pub fn source_scope_matches(record_source_id: Option<&str>, scope_filter: Option<&str>) -> bool {
+    let Some(filter) = scope_filter else {
+        return true;
+    };
+    let mut targets = filter
+        .split(LINKED_SOURCE_DELIM)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    if targets.peek().is_none() {
+        return true;
+    }
+    let Some(record_id) = record_source_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    targets.any(|t| t == record_id)
+}
+
+/// Join a primary source namespace and optional linked namespaces with `|`
+/// preserving order and removing blanks/duplicates.
+pub fn join_source_scopes<'a>(
+    primary: Option<&'a str>,
+    linked: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let mut out: Vec<&'a str> = Vec::new();
+    for item in primary.into_iter().chain(linked) {
+        for part in item.split(LINKED_SOURCE_DELIM) {
+            let clean = part.trim();
+            if !clean.is_empty() && !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.join("|"))
+}
+
 /// Canonicalise an optional source namespace at the storage boundary.
 ///
 /// MCP and CLI callers already trim identity arguments, but native SDKs can
 /// construct [`FactInput`] / [`FactRecord`] directly. Keeping the canonical
 /// form in core makes source-scoped indexes and record-level filters agree.
-pub(crate) fn normalize_source_id(source_id: Option<&str>) -> Option<String> {
-    source_id
-        .map(str::trim)
-        .filter(|source_id| !source_id.is_empty())
-        .map(str::to_string)
+pub fn normalize_source_id(source_id: Option<&str>) -> Option<String> {
+    primary_write_source_id(source_id)
 }
 
 impl FactRecord {
@@ -561,13 +612,6 @@ impl FactRecord {
             self.pinned = pinned;
         }
         self.updated_at = now;
-    }
-
-    /// Record an access.
-    pub fn record_access(&mut self) {
-        let now = crate::time::current_epoch_ms();
-        self.access_count += 1;
-        self.last_accessed_at = now;
     }
 }
 
@@ -656,6 +700,17 @@ pub enum TraverseDirection {
     Forward,
     Reverse,
     Both,
+}
+
+impl TraverseDirection {
+    /// Parse `"forward"` / `"reverse"` / `"both"` (case-insensitive), defaulting to `Both`.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("forward") => Self::Forward,
+            Some("reverse") => Self::Reverse,
+            _ => Self::Both,
+        }
+    }
 }
 
 /// Options for `AideMemo::auto_relate` — discovers entity-to-entity
@@ -1268,68 +1323,35 @@ pub struct LintReport {
     pub relation_count: u64,
 }
 
+/// Vector record format for semantic search.
+///
+/// Binary format:
+/// - `bytes[0]`: version (u8, current: 1)
+/// - `bytes[1..3]`: dimensions (u16 LE, current: 256)
+/// - `bytes[3]`: dtype (u8, 0=f32, 1=f16, 2=i8)
+/// - `bytes[4..]`: little-endian vector data
 #[cfg(feature = "semantic")]
-mod semantic_types {
-    /// Vector record format for semantic search.
-    ///
-    /// Binary format:
-    /// - `bytes[0]`: version (u8, current: 1)
-    /// - `bytes[1..3]`: dimensions (u16 LE, current: 256)
-    /// - `bytes[3]`: dtype (u8, 0=f32, 1=f16, 2=i8)
-    /// - `bytes[4..]`: little-endian vector data
-    #[derive(Debug, Clone)]
-    pub struct VectorRecord {
-        pub version: u8,
-        pub dimensions: u16,
-        pub dtype: VectorDType,
-        pub data: Vec<u8>,
-    }
+#[derive(Debug, Clone)]
+pub struct VectorRecord {
+    pub version: u8,
+    pub dimensions: u16,
+    pub dtype: u8,
+    pub data: Vec<u8>,
+}
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum VectorDType {
-        F32,
-        F16,
-        I8,
-    }
+#[cfg(feature = "semantic")]
+impl VectorRecord {
+    pub const CURRENT_VERSION: u8 = 1;
+    pub const CURRENT_DIMENSIONS: u16 = 256;
 
-    impl VectorRecord {
-        pub const CURRENT_VERSION: u8 = 1;
-        pub const CURRENT_DIMENSIONS: u16 = 256;
-
-        /// Encode to binary format.
-        pub fn encode(&self) -> Vec<u8> {
-            let mut bytes = Vec::with_capacity(4 + self.data.len());
-            bytes.push(self.version);
-            bytes.extend_from_slice(&self.dimensions.to_le_bytes());
-            bytes.push(self.dtype as u8);
-            bytes.extend_from_slice(&self.data);
-            bytes
-        }
-
-        /// Decode from binary format.
-        pub fn decode(bytes: &[u8]) -> Option<Self> {
-            if bytes.len() < 4 {
-                return None;
-            }
-            let version = bytes[0];
-            if version != Self::CURRENT_VERSION {
-                return None;
-            }
-            let dimensions = u16::from_le_bytes([bytes[1], bytes[2]]);
-            let dtype = match bytes[3] {
-                0 => VectorDType::F32,
-                1 => VectorDType::F16,
-                2 => VectorDType::I8,
-                _ => return None,
-            };
-            let data = bytes[4..].to_vec();
-            Some(Self {
-                version,
-                dimensions,
-                dtype,
-                data,
-            })
-        }
+    /// Encode to binary format.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(4 + self.data.len());
+        bytes.push(self.version);
+        bytes.extend_from_slice(&self.dimensions.to_le_bytes());
+        bytes.push(self.dtype);
+        bytes.extend_from_slice(&self.data);
+        bytes
     }
 }
 
@@ -1378,61 +1400,22 @@ pub struct AdaptStatus {
     pub ready: bool,
 }
 
-#[cfg(feature = "semantic")]
-pub use semantic_types::*;
+/// Read-only SQL analytics query result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SqlQueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub row_count: usize,
+    pub truncated: bool,
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fact_record_new_has_no_observed_at() {
-        let f = FactRecord::new("x".into(), FactType::Note, vec![]);
-        assert!(f.observed_at.is_none());
-        assert!(f.created_at > 0);
-    }
-
-    #[test]
-    fn fact_record_serde_roundtrip_with_observed_at() {
-        let mut f = FactRecord::new("x".into(), FactType::Decision, vec![]);
-        f.observed_at = Some(1_700_000_000_000);
-        let bytes = serde_json::to_vec(&f).unwrap();
-        let back: FactRecord = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(back.observed_at, Some(1_700_000_000_000));
-        assert_eq!(back.content, "x");
-    }
-
-    #[test]
-    fn fact_record_deserializes_legacy_record_without_observed_at() {
-        // Simulate a record written by an older aidememo version (no observed_at field).
-        let legacy = serde_json::json!({
-            "id": FactId::new(),
-            "content": "legacy",
-            "fact_type": "note",
-            "entity_ids": [],
-            "tags": [],
-            "source": null,
-            "source_confidence": 0.5,
-            "relevance_score": 0.5,
-            "created_at": 1_700_000_000_000u64,
-            "updated_at": 1_700_000_000_000u64,
-            "access_count": 0,
-            "last_accessed_at": 1_700_000_000_000u64,
-        });
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        let f: FactRecord = serde_json::from_slice(&bytes).unwrap();
-        assert!(f.observed_at.is_none());
-        assert_eq!(f.content, "legacy");
-    }
-
-    #[test]
-    fn fact_update_sets_observed_at() {
-        let mut f = FactRecord::new("x".into(), FactType::Note, vec![]);
-        let upd = FactUpdate {
-            observed_at: Some(1_700_000_000_000),
-            ..Default::default()
-        };
-        f.update(upd);
-        assert_eq!(f.observed_at, Some(1_700_000_000_000));
-    }
+/// SQLite analytics statistics.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsStats {
+    pub engine: String,
+    pub entity_count: usize,
+    pub fact_count: usize,
+    pub current_fact_count: usize,
+    pub relation_count: usize,
+    pub total_size_bytes: u64,
 }

@@ -15,7 +15,6 @@ crate-type = ["cdylib"]
 [features]
 default = ["sqlite"]
 sqlite = ["aidememo-core/sqlite"]
-redb = ["aidememo-core/redb"]
 
 [dependencies]
 aidememo-core = { version = "0.1.0", path = "../aidememo-core", default-features = false, features = ["semantic"] }
@@ -25,3 +24,5 @@ serde = { version = "1.0", features = ["derive"] }
 
 [build-dependencies]
 pyo3-build-config = "0.29"
+
+[lints]

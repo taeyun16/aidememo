@@ -1,20 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/aidememo-domain",
-    "crates/aidememo-service",
-    "crates/aidememo-store-local",
-    "crates/aidememo-store-postgres",
-    "crates/aidememo-server",
-    "crates/aidememo-client",
-    "crates/aidememo-artifacts",
     "crates/aidememo-core",
     "crates/aidememo-cli",
-    "benchmarks",
     "crates/aidememo-napi",
     "crates/aidememo-python",
-    "crates/aidememo-ffi",
-    "crates/aidememo-nif",
 ]
 # Native addon / Python extension crates are now part of the workspace build.
 

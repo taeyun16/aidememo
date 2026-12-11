@@ -37,6 +37,7 @@ from typing import Any
 REPO = Path(__file__).resolve().parents[2]
 WG = os.environ.get("AIDEMEMO_BIN", str(REPO / "target" / "debug" / "aidememo"))
 AGENT_SDK_SRC = REPO / "packages" / "aidememo-agent-sdk" / "src"
+os.environ.setdefault("AIDEMEMO_REX_DISABLE", "1")
 STORE = os.environ.get(
     "AIDEMEMO_E2E_STORE",
     str(Path(tempfile.gettempdir()) / "aidememo-e2e-f" / "workflow.sqlite"),

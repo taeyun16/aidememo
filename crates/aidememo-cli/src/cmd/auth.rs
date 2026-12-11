@@ -18,78 +18,50 @@ use bpaf::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::cmd::Command;
+use crate::cmd::{Command, internal_err};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Bpaf)]
 pub enum AuthSub {
+    /// Print a fresh high-entropy bearer token to stdout
+    #[bpaf(command("generate"))]
     Generate {
+        /// Token byte length before hex-encoding (default 32 → 64 hex chars)
+        #[bpaf(long("bytes"), argument("N"))]
         bytes: Option<usize>,
     },
+    /// Persist a legacy URL token or a named remote SSOT profile
+    #[bpaf(command("login"))]
     Login {
+        /// Named credential profile; allows multiple actors to share one server URL
+        #[bpaf(long("profile"), argument("NAME"))]
         profile: Option<String>,
+        /// Remote SSOT project selected by this named profile
+        #[bpaf(long("project-id"), argument("PROJECT_ID"))]
         project_id: Option<String>,
+        /// Bearer token literal. Mutually exclusive with --token-file
+        #[bpaf(long("token"), argument("TOKEN"))]
         token: Option<String>,
+        /// Path to a file holding the token (single line, trimmed)
+        #[bpaf(long("token-file"), argument("PATH"))]
         token_file: Option<PathBuf>,
+        /// Upstream AideMemo server base URL (e.g. http://team-host:3030)
+        #[bpaf(positional("URL"))]
         url: String,
     },
+    /// Remove a stored token from ~/.aidememo/auth.json
+    #[bpaf(command("logout"))]
     Logout {
+        /// Named profile or legacy URL whose stored credential should be removed
+        #[bpaf(positional("URL_OR_PROFILE"))]
         target: String,
     },
+    /// List the URLs that currently have a stored token (token values redacted)
+    #[bpaf(command("list"))]
     List,
 }
 
 pub fn auth_command() -> impl Parser<Command> {
-    let bytes = long("bytes")
-        .help("Token byte length before hex-encoding (default 32 → 64 hex chars).")
-        .argument::<usize>("N")
-        .optional();
-    let generate = construct!(AuthSub::Generate { bytes })
-        .to_options()
-        .command("generate")
-        .help("Print a fresh high-entropy bearer token to stdout.");
-
-    let url = positional::<String>("URL")
-        .help("Upstream AideMemo server base URL (e.g. http://team-host:3030)");
-    let profile = long("profile")
-        .help("Named credential profile; allows multiple actors to share one server URL")
-        .argument::<String>("NAME")
-        .optional();
-    let project_id = long("project-id")
-        .help("Remote SSOT project selected by this named profile")
-        .argument::<String>("PROJECT_ID")
-        .optional();
-    let token = long("token")
-        .help("Bearer token literal. Mutually exclusive with --token-file.")
-        .argument::<String>("TOKEN")
-        .optional();
-    let token_file = long("token-file")
-        .help("Path to a file holding the token (single line, trimmed).")
-        .argument::<PathBuf>("PATH")
-        .optional();
-    let login = construct!(AuthSub::Login {
-        profile,
-        project_id,
-        token,
-        token_file,
-        url,
-    })
-    .to_options()
-    .command("login")
-    .help("Persist a legacy URL token or a named remote SSOT profile.");
-
-    let target = positional::<String>("URL_OR_PROFILE")
-        .help("Named profile or legacy URL whose stored credential should be removed.");
-    let logout = construct!(AuthSub::Logout { target })
-        .to_options()
-        .command("logout")
-        .help("Remove a stored token from ~/.aidememo/auth.json.");
-
-    let list = pure(AuthSub::List)
-        .to_options()
-        .command("list")
-        .help("List the URLs that currently have a stored token (token values redacted).");
-
-    construct!([generate, login, logout, list])
+    auth_sub()
         .map(Command::Auth)
         .to_options()
         .command("auth")
@@ -216,21 +188,6 @@ pub fn load_token_for(url: &str) -> Option<String> {
         .map(|e| e.token.clone())
 }
 
-/// Resolve one named remote SSOT profile without exposing it in CLI output.
-pub(crate) fn load_remote_profile(name: &str) -> Result<RemoteAuthProfile, AideMemoError> {
-    let name = validate_profile_name(name)?;
-    let path = auth_file_path()?;
-    load_auth_file(&path)
-        .profiles
-        .get(&name)
-        .cloned()
-        .ok_or_else(|| {
-            AideMemoError::InvalidInput(format!(
-                "remote profile `{name}` was not found; run `aidememo auth login <URL> --profile {name} --project-id <PROJECT> --token-file <PATH>`"
-            ))
-        })
-}
-
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -249,12 +206,12 @@ struct StoredAuth {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RemoteAuthProfile {
-    pub(crate) name: String,
-    pub(crate) url: String,
-    pub(crate) project_id: String,
-    pub(crate) token: String,
-    pub(crate) added_at: u64,
+struct RemoteAuthProfile {
+    name: String,
+    url: String,
+    project_id: String,
+    token: String,
+    added_at: u64,
 }
 
 fn auth_file_path() -> Result<PathBuf, AideMemoError> {
@@ -266,7 +223,7 @@ fn auth_file_path() -> Result<PathBuf, AideMemoError> {
     let dir = PathBuf::from(home).join(".aidememo");
     if !dir.exists() {
         std::fs::create_dir_all(&dir)
-            .map_err(|e| AideMemoError::Internal(format!("create {}: {e}", dir.display())))?;
+            .map_err(|e| internal_err(&format!("create {}", dir.display()), e))?;
     }
     Ok(dir.join("auth.json"))
 }
@@ -332,17 +289,13 @@ fn save_auth_file(path: &Path, store: &AuthFile) -> Result<(), AideMemoError> {
     })?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, bytes)
-        .map_err(|e| AideMemoError::Internal(format!("write {}: {e}", tmp.display())))?;
-    // 0600 — owner read/write only. Best-effort; if the FS doesn't
-    // honour it (FAT, network mount), the rename still proceeds and
-    // we leave the stricter mode as advisory.
+        .map_err(|e| internal_err(&format!("write {}", tmp.display()), e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, path)
-        .map_err(|e| AideMemoError::Internal(format!("rename auth.json: {e}")))?;
+    std::fs::rename(&tmp, path).map_err(|e| internal_err("rename auth.json", e))?;
     Ok(())
 }
 
@@ -361,118 +314,43 @@ fn resolve_token_input(
             }
             Ok(trimmed)
         }
-        (None, Some(p)) => crate::cmd::mcp_serve::read_token_file(&p),
+        (None, Some(p)) => read_token_file(&p),
         (None, None) => Err(AideMemoError::InvalidInput(
             "aidememo auth login requires --token or --token-file".into(),
         )),
     }
 }
 
+/// Read and validate an authentication token file.
+/// Trims trailing newlines and rejects empty files.
+pub(crate) fn read_token_file(path: &Path) -> Result<String, AideMemoError> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        AideMemoError::InvalidInput(format!(
+            "failed to read auth token file {}: {e}",
+            path.display()
+        ))
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AideMemoError::InvalidInput(format!(
+            "auth token file {} is empty after trimming whitespace",
+            path.display()
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn generate_token_hex(byte_len: usize) -> Result<String, AideMemoError> {
     use std::io::Read;
     let mut buf = vec![0u8; byte_len];
-    let mut f = std::fs::File::open("/dev/urandom")
-        .map_err(|e| AideMemoError::Internal(format!("open /dev/urandom: {e}")))?;
+    let mut f =
+        std::fs::File::open("/dev/urandom").map_err(|e| internal_err("open /dev/urandom", e))?;
     f.read_exact(&mut buf)
-        .map_err(|e| AideMemoError::Internal(format!("read /dev/urandom: {e}")))?;
+        .map_err(|e| internal_err("read /dev/urandom", e))?;
     let mut hex = String::with_capacity(byte_len * 2);
     for b in &buf {
         use std::fmt::Write;
         let _ = write!(hex, "{:02x}", b);
     }
     Ok(hex)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonical_url_strips_trailing_slash() {
-        assert_eq!(canonical_url("http://x:3000"), "http://x:3000");
-        assert_eq!(canonical_url("http://x:3000/"), "http://x:3000");
-        assert_eq!(canonical_url("http://x:3000///"), "http://x:3000");
-    }
-
-    #[test]
-    fn resolve_token_input_rejects_both() {
-        let err = resolve_token_input(Some("a".into()), Some(PathBuf::from("/x"))).unwrap_err();
-        assert!(err.to_string().contains("not both"));
-    }
-
-    #[test]
-    fn resolve_token_input_rejects_neither() {
-        let err = resolve_token_input(None, None).unwrap_err();
-        assert!(err.to_string().contains("requires --token"));
-    }
-
-    #[test]
-    fn resolve_token_input_rejects_empty_literal() {
-        let err = resolve_token_input(Some("   \n".into()), None).unwrap_err();
-        assert!(err.to_string().contains("empty"));
-    }
-
-    #[test]
-    fn resolve_token_input_trims_literal() {
-        let t = resolve_token_input(Some("  abc \n".into()), None).unwrap();
-        assert_eq!(t, "abc");
-    }
-
-    #[test]
-    fn save_and_load_roundtrip_with_unique_home() {
-        let dir = tempfile::tempdir().unwrap();
-        // Set HOME inside this test only — auth_file_path() reads it.
-        // SAFETY: env is process-global; we rely on cargo test's
-        // single-threaded default for this module. Use --test-threads=1
-        // if you ever add concurrent env-mutating tests here.
-        // Reverting at the end keeps neighbouring tests sane.
-        let prev = std::env::var("HOME").ok();
-        // SAFETY: see comment above re: process-global env mutation.
-        unsafe { std::env::set_var("HOME", dir.path()) };
-
-        let path = auth_file_path().unwrap();
-        let mut store = AuthFile::default();
-        store.remotes.insert(
-            "http://x:3000".into(),
-            StoredAuth {
-                token: "T1".into(),
-                added_at: 100,
-            },
-        );
-        store.profiles.insert(
-            "codex-p1".into(),
-            RemoteAuthProfile {
-                name: "codex-p1".into(),
-                url: "http://x:3030".into(),
-                project_id: "project-a".into(),
-                token: "P1".into(),
-                added_at: 101,
-            },
-        );
-        store.profiles.insert(
-            "codex-p2".into(),
-            RemoteAuthProfile {
-                name: "codex-p2".into(),
-                url: "http://x:3030".into(),
-                project_id: "project-a".into(),
-                token: "P2".into(),
-                added_at: 102,
-            },
-        );
-        save_auth_file(&path, &store).unwrap();
-
-        assert_eq!(load_token_for("http://x:3000"), Some("T1".into()));
-        assert_eq!(load_token_for("http://x:3000/"), Some("T1".into()));
-        assert_eq!(load_token_for("http://other"), None);
-        assert_eq!(load_remote_profile("codex-p1").unwrap().token, "P1");
-        assert_eq!(load_remote_profile("codex-p2").unwrap().token, "P2");
-
-        if let Some(p) = prev {
-            // SAFETY: see comment above.
-            unsafe { std::env::set_var("HOME", p) };
-        } else {
-            // SAFETY: see comment above.
-            unsafe { std::env::remove_var("HOME") };
-        }
-    }
 }

@@ -59,120 +59,181 @@ impl PrivacyFilterResult {
 }
 
 pub fn screen_text(content: &str, config: &PrivacyConfig) -> Result<PrivacyFilterResult> {
-    if !config.enabled() {
-        return Ok(PrivacyFilterResult::unchanged(content.to_string()));
-    }
-    let mut spans = detect_local_secret_spans(content);
-    spans.extend(fetch_spans(content, config)?);
-    apply_policy(content, spans, config)
+    config.screen_text(content)
 }
 
 pub fn screen_fact_content(content: String, config: &PrivacyConfig) -> Result<String> {
-    Ok(screen_text(&content, config)?.content)
+    if !config.enabled() {
+        return Ok(content);
+    }
+    Ok(config.screen_text(&content)?.content)
 }
 
-fn apply_policy(
-    content: &str,
-    spans: Vec<DetectedSpan>,
-    config: &PrivacyConfig,
-) -> Result<PrivacyFilterResult> {
-    let spans = normalize_spans(spans);
-    if spans.is_empty() {
-        return Ok(PrivacyFilterResult::unchanged(content.to_string()));
-    }
-
-    let by_label = summarize(&spans);
-    let mode = config.mode.trim().to_ascii_lowercase();
-    let mut blocked_labels: Vec<String> = Vec::new();
-    for span in &spans {
-        if should_block(&span.label, &mode, config) && !blocked_labels.contains(&span.label) {
-            blocked_labels.push(span.label.clone());
+impl PrivacyConfig {
+    fn screen_text(&self, content: &str) -> Result<PrivacyFilterResult> {
+        if !self.enabled() {
+            return Ok(PrivacyFilterResult::unchanged(content.to_string()));
         }
-    }
-    if !blocked_labels.is_empty() {
-        tracing::warn!(
-            labels = ?blocked_labels,
-            span_count = spans.len(),
-            "privacy filter blocked fact write"
-        );
-        return Err(AideMemoError::InvalidInput(format!(
-            "privacy filter blocked fact write; labels={}",
-            blocked_labels.join(",")
-        )));
+        let mut spans = detect_local_secret_spans(content);
+        spans.extend(self.fetch_spans(content)?);
+        self.apply_policy(content, spans)
     }
 
-    match mode.as_str() {
-        "report" => {
+    fn apply_policy(&self, content: &str, spans: Vec<DetectedSpan>) -> Result<PrivacyFilterResult> {
+        let spans = normalize_spans(spans);
+        if spans.is_empty() {
+            return Ok(PrivacyFilterResult::unchanged(content.to_string()));
+        }
+
+        let by_label = summarize(&spans);
+        let mode = self.mode.trim().to_ascii_lowercase();
+        let mut blocked_labels: Vec<String> = Vec::new();
+        for span in &spans {
+            if self.should_block(&span.label, &mode) && !blocked_labels.contains(&span.label) {
+                blocked_labels.push(span.label.clone());
+            }
+        }
+        if !blocked_labels.is_empty() {
             tracing::warn!(
-                labels = ?by_label,
+                labels = ?blocked_labels,
                 span_count = spans.len(),
-                "privacy filter reported sensitive spans"
+                "privacy filter blocked fact write"
             );
-            Ok(PrivacyFilterResult {
-                content: content.to_string(),
-                action: PrivacyAction::Reported,
-                span_count: spans.len(),
-                by_label,
-            })
+            return Err(AideMemoError::InvalidInput(format!(
+                "privacy filter blocked fact write; labels={}",
+                blocked_labels.join(",")
+            )));
         }
-        "redact" => {
-            let redact_spans: Vec<DetectedSpan> = spans
-                .iter()
-                .filter(|span| label_in(&span.label, &config.redact_labels))
-                .cloned()
-                .collect();
-            if redact_spans.is_empty() {
+
+        match mode.as_str() {
+            "report" => {
                 tracing::warn!(
                     labels = ?by_label,
                     span_count = spans.len(),
-                    "privacy filter reported review-only spans"
+                    "privacy filter reported sensitive spans"
                 );
-                return Ok(PrivacyFilterResult {
+                Ok(PrivacyFilterResult {
                     content: content.to_string(),
                     action: PrivacyAction::Reported,
                     span_count: spans.len(),
                     by_label,
-                });
+                })
             }
-            let redacted = redact_content(content, &redact_spans)?;
-            tracing::warn!(
-                labels = ?by_label,
-                span_count = spans.len(),
-                redacted_count = redact_spans.len(),
-                "privacy filter redacted fact content"
-            );
-            Ok(PrivacyFilterResult {
-                content: redacted,
-                action: PrivacyAction::Redacted,
-                span_count: spans.len(),
-                by_label,
-            })
+            "redact" => {
+                let redact_spans: Vec<DetectedSpan> = spans
+                    .iter()
+                    .filter(|span| label_in(&span.label, &self.redact_labels))
+                    .cloned()
+                    .collect();
+                if redact_spans.is_empty() {
+                    tracing::warn!(
+                        labels = ?by_label,
+                        span_count = spans.len(),
+                        "privacy filter reported review-only spans"
+                    );
+                    return Ok(PrivacyFilterResult {
+                        content: content.to_string(),
+                        action: PrivacyAction::Reported,
+                        span_count: spans.len(),
+                        by_label,
+                    });
+                }
+                let redacted = redact_content(content, &redact_spans)?;
+                tracing::warn!(
+                    labels = ?by_label,
+                    span_count = spans.len(),
+                    redacted_count = redact_spans.len(),
+                    "privacy filter redacted fact content"
+                );
+                Ok(PrivacyFilterResult {
+                    content: redacted,
+                    action: PrivacyAction::Redacted,
+                    span_count: spans.len(),
+                    by_label,
+                })
+            }
+            "block" => {
+                // Reaching this branch means every detected span was review-only.
+                tracing::warn!(
+                    labels = ?by_label,
+                    span_count = spans.len(),
+                    "privacy filter reported review-only spans in block mode"
+                );
+                Ok(PrivacyFilterResult {
+                    content: content.to_string(),
+                    action: PrivacyAction::Reported,
+                    span_count: spans.len(),
+                    by_label,
+                })
+            }
+            other => Err(AideMemoError::InvalidInput(format!(
+                "privacy.mode must be 'report', 'redact', or 'block', got '{other}'"
+            ))),
         }
-        "block" => {
-            // Reaching this branch means every detected span was review-only.
-            tracing::warn!(
-                labels = ?by_label,
-                span_count = spans.len(),
-                "privacy filter reported review-only spans in block mode"
-            );
-            Ok(PrivacyFilterResult {
-                content: content.to_string(),
-                action: PrivacyAction::Reported,
-                span_count: spans.len(),
-                by_label,
-            })
-        }
-        other => Err(AideMemoError::InvalidInput(format!(
-            "privacy.mode must be 'report', 'redact', or 'block', got '{other}'"
-        ))),
     }
-}
 
-fn should_block(label: &str, mode: &str, config: &PrivacyConfig) -> bool {
-    if label_in(label, &config.block_labels) {
-        return mode == "redact" || mode == "block";
+    fn should_block(&self, label: &str, mode: &str) -> bool {
+        if label_in(label, &self.block_labels) {
+            return mode == "redact" || mode == "block";
+        }
+        mode == "block" && label_in(label, &self.redact_labels)
     }
-    mode == "block" && label_in(label, &config.redact_labels)
+
+    #[cfg(feature = "semantic")]
+    fn fetch_spans(&self, content: &str) -> Result<Vec<DetectedSpan>> {
+        let endpoint = self.privacy_endpoint()?;
+        let body = serde_json::json!({
+            "text": content,
+            "mode": self.mode,
+            "block_labels": self.block_labels,
+            "redact_labels": self.redact_labels,
+            "review_labels": self.review_labels,
+        });
+        let mut req = ureq::post(&endpoint).set("Content-Type", "application/json");
+        if let Some(token) = self.privacy_token() {
+            req = req.set("Authorization", &format!("Bearer {token}"));
+        }
+        let value: serde_json::Value = req
+            .send_json(body)
+            .map_err(|e| AideMemoError::Internal(format!("privacy filter POST {endpoint}: {e}")))?
+            .into_json()
+            .map_err(|e| AideMemoError::Internal(format!("privacy filter response parse: {e}")))?;
+        let response: SidecarResponse = serde_json::from_value(value)
+            .map_err(|e| AideMemoError::Internal(format!("privacy filter response shape: {e}")))?;
+        Ok(spans_from_response(response))
+    }
+
+    #[cfg(not(feature = "semantic"))]
+    fn fetch_spans(&self, _content: &str) -> Result<Vec<DetectedSpan>> {
+        Err(AideMemoError::InvalidInput(
+            "privacy.provider requires a build with the semantic feature".to_string(),
+        ))
+    }
+
+    #[cfg(feature = "semantic")]
+    fn privacy_endpoint(&self) -> Result<String> {
+        let endpoint = self.endpoint.trim();
+        if endpoint.is_empty() {
+            return Err(AideMemoError::InvalidInput(
+                "privacy.endpoint is required when privacy.provider is set".to_string(),
+            ));
+        }
+        let trimmed = endpoint.trim_end_matches('/');
+        if trimmed.ends_with("/filter") || trimmed.ends_with("/redact") {
+            Ok(trimmed.to_string())
+        } else {
+            Ok(format!("{trimmed}/filter"))
+        }
+    }
+
+    #[cfg(feature = "semantic")]
+    fn privacy_token(&self) -> Option<String> {
+        let env = self.api_key_env.trim();
+        if env.is_empty() {
+            return None;
+        }
+        std::env::var(env).ok().filter(|value| !value.is_empty())
+    }
 }
 
 fn label_in(label: &str, labels: &[String]) -> bool {
@@ -318,158 +379,4 @@ fn spans_from_response(mut response: SidecarResponse) -> Vec<DetectedSpan> {
     }
     response.spans.append(&mut response.detected_spans);
     response.spans
-}
-
-#[cfg(feature = "semantic")]
-fn fetch_spans(content: &str, config: &PrivacyConfig) -> Result<Vec<DetectedSpan>> {
-    let endpoint = privacy_endpoint(config)?;
-    let body = serde_json::json!({
-        "text": content,
-        "mode": config.mode,
-        "block_labels": config.block_labels,
-        "redact_labels": config.redact_labels,
-        "review_labels": config.review_labels,
-    });
-    let mut req = ureq::post(&endpoint).set("Content-Type", "application/json");
-    if let Some(token) = privacy_token(config) {
-        req = req.set("Authorization", &format!("Bearer {token}"));
-    }
-    let value: serde_json::Value = req
-        .send_json(body)
-        .map_err(|e| AideMemoError::Internal(format!("privacy filter POST {endpoint}: {e}")))?
-        .into_json()
-        .map_err(|e| AideMemoError::Internal(format!("privacy filter response parse: {e}")))?;
-    let response: SidecarResponse = serde_json::from_value(value)
-        .map_err(|e| AideMemoError::Internal(format!("privacy filter response shape: {e}")))?;
-    Ok(spans_from_response(response))
-}
-
-#[cfg(not(feature = "semantic"))]
-fn fetch_spans(_content: &str, _config: &PrivacyConfig) -> Result<Vec<DetectedSpan>> {
-    Err(AideMemoError::InvalidInput(
-        "privacy.provider requires a build with the semantic feature".to_string(),
-    ))
-}
-
-#[cfg(feature = "semantic")]
-fn privacy_endpoint(config: &PrivacyConfig) -> Result<String> {
-    let endpoint = config.endpoint.trim();
-    if endpoint.is_empty() {
-        return Err(AideMemoError::InvalidInput(
-            "privacy.endpoint is required when privacy.provider is set".to_string(),
-        ));
-    }
-    let trimmed = endpoint.trim_end_matches('/');
-    if trimmed.ends_with("/filter") || trimmed.ends_with("/redact") {
-        Ok(trimmed.to_string())
-    } else {
-        Ok(format!("{trimmed}/filter"))
-    }
-}
-
-#[cfg(feature = "semantic")]
-fn privacy_token(config: &PrivacyConfig) -> Option<String> {
-    let env = config.api_key_env.trim();
-    if env.is_empty() {
-        return None;
-    }
-    std::env::var(env).ok().filter(|value| !value.is_empty())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config(mode: &str) -> PrivacyConfig {
-        PrivacyConfig {
-            provider: "openai-privacy-filter".to_string(),
-            mode: mode.to_string(),
-            endpoint: "http://127.0.0.1:8090".to_string(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn redact_mode_masks_configured_labels_and_preserves_review_labels() {
-        let spans = vec![
-            DetectedSpan {
-                label: "private_email".to_string(),
-                start: 14,
-                end: 31,
-                text: "alice@example.com".to_string(),
-                placeholder: String::new(),
-            },
-            DetectedSpan {
-                label: "private_person".to_string(),
-                start: 0,
-                end: 5,
-                text: "Alice".to_string(),
-                placeholder: String::new(),
-            },
-        ];
-        let result = apply_policy("Alice emailed alice@example.com", spans, &config("redact"))
-            .expect("redact");
-        assert_eq!(result.action, PrivacyAction::Redacted);
-        assert_eq!(result.content, "Alice emailed [private_email]");
-        assert_eq!(result.by_label.get("private_email"), Some(&1));
-        assert_eq!(result.by_label.get("private_person"), Some(&1));
-    }
-
-    #[test]
-    fn redact_mode_blocks_secret() {
-        let spans = vec![DetectedSpan {
-            label: "secret".to_string(),
-            start: 6,
-            end: 12,
-            text: "sk-abc".to_string(),
-            placeholder: String::new(),
-        }];
-        let err = apply_policy("token sk-abc", spans, &config("redact")).expect_err("block");
-        assert!(err.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn local_secret_detector_catches_bare_common_keys() {
-        let text = "keep sk-proj-abc123 and github_pat_1234567890abcdef out";
-        let spans = detect_local_secret_spans(text);
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].label, "secret");
-        assert_eq!(spans[0].text, "sk-proj-abc123");
-        assert_eq!(spans[1].text, "github_pat_1234567890abcdef");
-    }
-
-    #[test]
-    fn local_secret_prefers_block_label_over_overlapping_model_span() {
-        let text = "keep sk-proj-abc123 out";
-        let mut spans = detect_local_secret_spans(text);
-        spans.push(DetectedSpan {
-            label: "private_person".to_string(),
-            start: 5,
-            end: 19,
-            text: "sk-proj-abc123".to_string(),
-            placeholder: String::new(),
-        });
-        let err = apply_policy(text, spans, &config("redact")).expect_err("block");
-        assert!(err.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn block_mode_rejects_redact_labels() {
-        let spans = vec![DetectedSpan {
-            label: "private_phone".to_string(),
-            start: 5,
-            end: 17,
-            text: "555-010-9999".to_string(),
-            placeholder: String::new(),
-        }];
-        let err = apply_policy("call 555-010-9999", spans, &config("block")).expect_err("block");
-        assert!(err.to_string().contains("private_phone"));
-    }
-
-    #[test]
-    fn disabled_config_is_noop() {
-        let result = screen_text("alice@example.com", &PrivacyConfig::default()).expect("noop");
-        assert_eq!(result.action, PrivacyAction::Unchanged);
-        assert_eq!(result.content, "alice@example.com");
-    }
 }

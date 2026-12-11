@@ -1,0 +1,319 @@
+//! `aidememo rex session-start` context emission and hook probe helpers.
+
+use super::topology::{ResolvedRexScope, is_rex_disabled, resolve_rex_scope, rex_home_dir};
+use crate::cmd::{handoff, single_line_preview};
+use crate::rex_tty::{clean_opt, env_nonempty};
+use crate::to_pretty_json;
+use aidememo_core::{AideMemo, AideMemoError, Config, FactListOpts, FactType};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+const SESSION_START_HOOK_MARKER: &str = "aidememo rex session-start";
+
+#[derive(Debug, Clone, Serialize)]
+struct PendingHandoffSummary {
+    handoff_id: String,
+    from_actor: String,
+    to_actor: String,
+    lane: String,
+    focus: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_rex_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_rex_tab: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RecentFactSummary {
+    id: String,
+    fact_type: String,
+    preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SessionStartPayload {
+    ok: bool,
+    disabled: bool,
+    in_rex_pane: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    store_path: String,
+    scope: ResolvedRexScope,
+    pending_handoffs: Vec<PendingHandoffSummary>,
+    recent_facts: Vec<RecentFactSummary>,
+}
+
+/// Returns `(shared_skill_installed, claude_hook_installed, codex_hook_installed)`.
+pub(super) fn hook_and_skill_status() -> (bool, bool, bool) {
+    let Ok(home) = rex_home_dir() else {
+        return (false, false, false);
+    };
+    let shared_skill = home.join(".agents/skills/aidememo/SKILL.md").exists();
+    (
+        shared_skill,
+        file_has_hook(&claude_settings_path(&home)),
+        file_has_hook(&codex_hooks_path(&home)),
+    )
+}
+
+pub fn is_aidememo_hook_item(item: &serde_json::Value) -> bool {
+    let top_cmd = item
+        .get("command")
+        .and_then(|v| v.as_str())
+        .is_some_and(|c| c.contains(SESSION_START_HOOK_MARKER));
+    let nested_cmd = item
+        .get("hooks")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.iter().any(|h| {
+                h.get("command")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|c| c.contains(SESSION_START_HOOK_MARKER))
+            })
+        });
+    top_cmd || nested_cmd
+}
+
+fn file_has_hook(path: &Path) -> bool {
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    doc.pointer("/hooks/SessionStart")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| arr.iter().any(is_aidememo_hook_item))
+}
+
+pub fn claude_settings_path(home: &Path) -> PathBuf {
+    env_nonempty("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"))
+        .join("settings.json")
+}
+
+pub fn codex_hooks_path(home: &Path) -> PathBuf {
+    env_nonempty("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("hooks.json")
+}
+
+pub(super) fn run_session_start(
+    store_path: &Path,
+    config: &Config,
+    agent: Option<String>,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    if is_rex_disabled() {
+        return format_disabled_session_start(store_path, agent, json);
+    }
+    let in_rex_pane = env_nonempty("REX_BLOCK").is_some();
+    if !in_rex_pane && !json {
+        return Ok(String::new());
+    }
+    let scope = resolve_rex_scope(store_path, config);
+    let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID").or_else(|| clean_opt(agent.as_deref()));
+    let (pending_handoffs, recent_facts) = if store_path.is_file() {
+        collect_pane_context(store_path, config, &scope, actor_hint.as_deref())
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let payload = SessionStartPayload {
+        ok: true,
+        disabled: false,
+        in_rex_pane,
+        agent: clean_opt(agent.as_deref()),
+        store_path: store_path.display().to_string(),
+        scope,
+        pending_handoffs,
+        recent_facts,
+    };
+    if json {
+        return to_pretty_json(&payload, "rex session-start");
+    }
+    Ok(format_session_start_text(&payload))
+}
+
+fn format_disabled_session_start(
+    store_path: &Path,
+    agent: Option<String>,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    if !json {
+        return Ok(String::new());
+    }
+    let payload = SessionStartPayload {
+        ok: true,
+        disabled: true,
+        in_rex_pane: env_nonempty("REX_BLOCK").is_some(),
+        agent: clean_opt(agent.as_deref()),
+        store_path: store_path.display().to_string(),
+        scope: ResolvedRexScope::default(),
+        pending_handoffs: Vec::new(),
+        recent_facts: Vec::new(),
+    };
+    to_pretty_json(&payload, "rex session-start")
+}
+
+fn collect_pane_context(
+    store_path: &Path,
+    config: &Config,
+    scope: &ResolvedRexScope,
+    actor_hint: Option<&str>,
+) -> (Vec<PendingHandoffSummary>, Vec<RecentFactSummary>) {
+    let mut cfg = config.clone();
+    cfg.store.lock_retry_ms = cfg.store.lock_retry_ms.max(500);
+    let Ok(wiki) = AideMemo::open(store_path, cfg) else {
+        return (Vec::new(), Vec::new());
+    };
+    let handoffs = collect_pane_handoffs(&wiki, scope, actor_hint);
+    let facts = collect_tab_facts(&wiki, scope);
+    (handoffs, facts)
+}
+
+fn collect_pane_handoffs(
+    wiki: &AideMemo,
+    scope: &ResolvedRexScope,
+    actor_hint: Option<&str>,
+) -> Vec<PendingHandoffSummary> {
+    let Ok(board) = handoff::board(wiki, None, None, 3_600_000, false, 64) else {
+        return Vec::new();
+    };
+    board
+        .assignments
+        .into_iter()
+        .filter(|item| handoff_matches_pane(&item.assignment, scope, actor_hint))
+        .take(5)
+        .map(|item| PendingHandoffSummary {
+            handoff_id: item.assignment.handoff_id,
+            from_actor: item.assignment.from_actor,
+            to_actor: item.assignment.to_actor,
+            lane: item.lane.to_string(),
+            focus: single_line_preview(
+                item.assignment.focus.as_deref().unwrap_or("(no focus)"),
+                80,
+                "...",
+            ),
+            target_rex_session: item.assignment.target_rex_session,
+            target_rex_tab: item.assignment.target_rex_tab,
+        })
+        .collect()
+}
+
+fn handoff_matches_pane(
+    record: &handoff::HandoffAssignment,
+    scope: &ResolvedRexScope,
+    actor_hint: Option<&str>,
+) -> bool {
+    let host_ok = match (record.target_host.as_deref(), scope.host_id.as_deref()) {
+        (Some(th), Some(sh)) => th == sh || th == "local",
+        (Some(th), None) => th == "local",
+        _ => true,
+    };
+    if !host_ok {
+        return false;
+    }
+    if let Some(target_tab) = clean_opt(record.target_rex_tab.as_deref()) {
+        return scope.window_id.as_deref() == Some(target_tab.as_str())
+            || scope.window_label.as_deref() == Some(target_tab.as_str());
+    }
+    if let Some(target_sess) = clean_opt(record.target_rex_session.as_deref())
+        && scope.rex_session_id.as_deref() != Some(target_sess.as_str())
+        && scope.rex_session_label.as_deref() != Some(target_sess.as_str())
+    {
+        return false;
+    }
+    let actor_matches = actor_hint.is_some_and(|a| record.to_actor == a);
+    let source_matches = record.source_id.as_deref().is_some_and(|src| {
+        scope.write_source_id.as_deref() == Some(src)
+            || scope.linked_sources.iter().any(|l| l == src)
+    });
+    actor_matches || source_matches
+}
+
+fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFactSummary> {
+    let Some(source) = scope
+        .read_source_id
+        .clone()
+        .or_else(|| scope.write_source_id.clone())
+    else {
+        return Vec::new();
+    };
+    let Ok(mut facts) = wiki.fact_list(FactListOpts {
+        source_id: Some(source),
+        current_only: true,
+        limit: Some(25),
+        ..Default::default()
+    }) else {
+        return Vec::new();
+    };
+    facts.sort_by_key(|f| {
+        let high_signal = matches!(
+            f.fact_type,
+            FactType::Decision
+                | FactType::Lesson
+                | FactType::Error
+                | FactType::Convention
+                | FactType::Pattern
+                | FactType::Preference
+        );
+        std::cmp::Reverse((high_signal, f.observed_at.unwrap_or(f.created_at)))
+    });
+    facts
+        .into_iter()
+        .take(3)
+        .map(|f| RecentFactSummary {
+            id: f.id.to_string(),
+            fact_type: f.fact_type.to_string(),
+            preview: single_line_preview(&f.content, 90, "..."),
+        })
+        .collect()
+}
+
+fn format_session_start_text(payload: &SessionStartPayload) -> String {
+    let s = &payload.scope;
+    let sess = s
+        .rex_session_label
+        .as_deref()
+        .or(s.rex_session_id.as_deref())
+        .unwrap_or("-");
+    let tab = s
+        .window_label
+        .as_deref()
+        .or(s.window_id.as_deref())
+        .unwrap_or("-");
+    let src = s.write_source_id.as_deref().unwrap_or("-");
+    let mut lines = vec![
+        "AideMemo Rex context is active for this pane (auto-scoped by $REX_BLOCK):".to_string(),
+        format!(
+            "  store={}  session={sess}  tab={tab}  source={src}  linked=[{}]",
+            payload.store_path,
+            s.linked_sources.join(",")
+        ),
+    ];
+    if !payload.pending_handoffs.is_empty() {
+        lines.push(format!(
+            "  pending_handoffs ({}):",
+            payload.pending_handoffs.len()
+        ));
+        for h in &payload.pending_handoffs {
+            lines.push(format!(
+                "    - {} [{}] to={} from={}: {}",
+                h.handoff_id, h.lane, h.to_actor, h.from_actor, h.focus
+            ));
+        }
+    }
+    if !payload.recent_facts.is_empty() {
+        lines.push("  recent_tab_memory:".to_string());
+        for f in &payload.recent_facts {
+            lines.push(format!("    - [{}] {}: {}", f.fact_type, f.id, f.preview));
+        }
+    }
+    lines.push(
+        "Use `aidememo_context` / `aidememo_handoff_inbox` (or `aidememo handoff inbox` / `aidememo rex tabs` / `aidememo rex hosts --probe`)."
+            .to_string(),
+    );
+    lines.join("\n")
+}
