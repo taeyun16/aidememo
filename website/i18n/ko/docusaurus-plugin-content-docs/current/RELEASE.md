@@ -186,16 +186,19 @@ python3 scripts/cut-release.py minor   # 또는 patch | major | X.Y.Z
 2. 이어서 `.github/workflows/cli-release-assets.yml`을 `workflow_call`로 호출해
    네이티브 CLI 아카이브 4종과 `SHA256SUMS`를 빌드하고 GitHub Release에
    첨부합니다.
-3. `.github/workflows/auto-release.yml`이 성공하면 5개 OIDC trusted-publisher
-   워크플로(`.github/workflows/crates-publish.yml`,
-   `.github/workflows/aidememo-python-publish.yml`,
-   `.github/workflows/aidememo-agent-sdk-publish.yml` ->
-   `.github/workflows/hermes-aidememo-publish.yml`,
-   `.github/workflows/aidememo-napi-publish.yml`)가 `main`의 `workflow_run`으로
-   자동 실행되어 이미 레지스트리에 존재하는 버전은 건너뛰고 새 릴리스를 의존
-   순서대로 배포합니다.
-4. 이미 `v<version>` 태그가 존재하는 일반 PR 병합에서는 아무 작업 없이 즉시
-   종료합니다.
+3. `.github/workflows/auto-release.yml`이 `main`에서 성공하면 PyPI 패키지
+   워크플로(`.github/workflows/aidememo-python-publish.yml`(`ubuntu-24.04`에서
+   `manylinux` 휠 빌드) 및 `.github/workflows/aidememo-agent-sdk-publish.yml`
+   -> `.github/workflows/hermes-aidememo-publish.yml`)가 `workflow_run`으로 자동
+   실행됩니다.
+4. `.github/workflows/crates-publish.yml`과
+   `.github/workflows/aidememo-napi-publish.yml`은 `main` `push`로 실행되며
+   (crates.io와 npm Trusted Publishing이 `workflow_run` OIDC 토큰을 거부하기
+   때문), `CHANGELOG.md`가 컷되지 않았거나 해당 버전이 이미 배포된 경우
+   빠르게 종료하고, 신규 릴리스일 때는 `v<version>` GitHub Release 생성까지
+   대기한 뒤 배포합니다.
+5. 이미 `v<version>` 태그가 존재하고 레지스트리에 `<version>`이 게시된 일반
+   PR 병합에서는 아무 작업 없이 빠르게 종료합니다.
 
 정식 소스 릴리스 tag는 `v<version>`이며 첫 공개 릴리스는 `v0.1.0`을
 사용합니다. 수동 bootstrap 또는 폴백 태깅 역시 배포할 정확한 commit에서 원격
@@ -208,8 +211,9 @@ git push origin v0.1.0
 
 `aidememo-python-v0.1.0`, `aidememo-napi-v0.1.0` 같은 패키지별 tag는 선택형
 artifact 또는 dry-run trigger입니다. 정식 `v0.1.0` 소스 tag를 대체하지
-않습니다. 자동 OIDC 배포는 `main`의 `workflow_run`으로 실행되며, 모든 배포
-워크플로에서 수동 `workflow_dispatch` dry-run과 재실행도 계속 지원합니다.
+않습니다. 자동 OIDC 배포는 `main`에서 실행되며(PyPI는 `workflow_run`,
+crates.io와 npm은 `main` `push`), 모든 배포 워크플로에서 수동
+`workflow_dispatch` dry-run과 재실행도 계속 지원합니다.
 
 기존 릴리스의 자산을 다시 만들거나 백필하려면 **CLI release assets**를 해당
 정확한 tag(예: `v0.1.0`)로 실행합니다. 모든 행렬 빌드가 통과한 뒤에만 업로드가

@@ -111,7 +111,7 @@ jobs:
     name: build distributions
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       AIDEMEMO_PYTHON_EXPECT_VERSION: ${{ needs.prepare.outputs.version }}
@@ -137,6 +137,24 @@ jobs:
 
       - name: build and validate distributions
         run: AIDEMEMO_PYTHON_DIST_DIR=dist scripts/aidememo-python-publish-dry-run.sh
+
+      - name: verify PyPI-compatible wheel platform tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/aidememo_python-*.whl)
+          if [[ "${#wheels[@]}" -ne 1 ]]; then
+            echo "expected 1 wheel in dist/, got ${#wheels[@]}" >&2
+            exit 1
+          fi
+          case "${wheels[0]}" in
+            *-linux_*.whl)
+              echo "PyPI rejects bare linux platform tags: ${wheels[0]}" >&2
+              exit 1
+              ;;
+          esac
+          echo "Verified PyPI-compatible wheel: ${wheels[0]}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
