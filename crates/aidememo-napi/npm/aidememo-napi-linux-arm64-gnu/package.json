@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi-linux-arm64-gnu",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prebuilt AideMemo native binding for Node.js on Linux glibc (arm64)",
   "main": "aidememo-napi.linux-arm64-gnu.node",
   "files": [

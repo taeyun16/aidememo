@@ -159,14 +159,8 @@ fn dispatch_workflow(
             store_path,
             config,
             cmd::setup::rex_bootstrap::RexSetupArgs {
-                lua_module: include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../plugins/rex/aidememo.lua"
-                )),
-                lua_events: include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../plugins/rex/aidememo-events.lua"
-                )),
+                lua_module: include_str!("../../assets/rex/aidememo.lua"),
+                lua_events: include_str!("../../assets/rex/aidememo-events.lua"),
                 force,
                 print,
                 no_agents,

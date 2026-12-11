@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi-darwin-arm64",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prebuilt AideMemo native binding for Node.js on macOS Apple Silicon (arm64)",
   "main": "aidememo-napi.darwin-arm64.node",
   "files": [

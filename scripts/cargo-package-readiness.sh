@@ -175,6 +175,42 @@ else
     record_skip "release version gate" "AIDEMEMO_CARGO_PACKAGE_VERSION_GATE=0"
 fi
 
+check_cli_crate_assets() {
+    python3 - "$ROOT_DIR" <<'PY'
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+escape_re = re.compile(r"include_(?:str|bytes)!.*(?:\.\./){2,}(?:plugins|aidememo-skill|docs|scripts)/")
+for src in sorted((root / "crates").glob("*/src/**/*.rs")):
+    text = src.read_text(encoding="utf-8", errors="replace")
+    if escape_re.search(text):
+        raise SystemExit(f"{src.relative_to(root)}: include macro escapes crate manifest root")
+
+listed = set(
+    subprocess.check_output(
+        ["cargo", "package", "--list", "-p", "aidememo-cli", "--allow-dirty"],
+        cwd=root,
+        text=True,
+    ).splitlines()
+)
+required = {
+    "assets/aidememo-skill/SKILL.md",
+    "assets/aidememo-skill/REFERENCE.md",
+    "assets/rex/aidememo.lua",
+    "assets/rex/aidememo-events.lua",
+}
+missing = sorted(required - listed)
+if missing:
+    raise SystemExit(f"aidememo-cli crate tarball missing bundled assets: {missing}")
+print(f"OK: aidememo-cli crate assets self-contained ({len(required)} assets)")
+PY
+}
+
+run_timed "cli crate asset & include_str gate" check_cli_crate_assets
+
 run_cargo_publish_dry_run "$CORE_PACKAGE"
 
 if [[ "$CHECK_DEPENDENTS" == "1" ]]; then

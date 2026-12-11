@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi-darwin-x64",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prebuilt AideMemo native binding for Node.js on macOS Intel (x64)",
   "main": "aidememo-napi.darwin-x64.node",
   "files": [

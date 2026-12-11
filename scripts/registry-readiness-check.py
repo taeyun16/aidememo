@@ -81,14 +81,25 @@ def validate_pypi_package(
 
     text = read(workflow)
     require_contains(failures, text, f"name: {package} publish", f"{label} workflow name")
+    require_contains(failures, text, "workflow_run:", f"{label} auto-release trigger")
     require_contains(failures, text, "workflow_dispatch:", f"{label} manual trigger")
     require_regex(failures, text, r"^\s+version:\s*$", f"{label} version input")
     require_regex(failures, text, r"^\s+dry_run:\s*$", f"{label} dry-run input")
     require_regex(failures, text, r"^\s+default:\s+true\s*$", f"{label} dry-run default")
-    require_contains(failures, text, f"{env_var}: ${{{{ inputs.version }}}}", f"{label} version env")
+    require_contains(
+        failures,
+        text,
+        f"{env_var}: ${{{{ needs.prepare.outputs.version }}}}",
+        f"{label} version env",
+    )
     require_contains(failures, text, dry_run_script, f"{label} dry-run script")
     require_contains(failures, text, f"name: {artifact}", f"{label} artifact upload")
-    require_contains(failures, text, "if: ${{ ! inputs.dry_run }}", f"{label} publish guard")
+    require_contains(
+        failures,
+        text,
+        "if: needs.prepare.outputs.should_publish == 'true'",
+        f"{label} publish guard",
+    )
     require_contains(failures, text, f"environment: {PYPI_ENV}", f"{label} environment")
     require_contains(failures, text, "id-token: write", f"{label} OIDC permission")
     require_contains(
@@ -190,6 +201,7 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     workflow = ROOT / ".github" / "workflows" / "aidememo-napi-publish.yml"
     text = read(workflow)
     require_contains(failures, text, "name: aidememo-napi publish", f"{label} workflow name")
+    require_contains(failures, text, "workflow_run:", f"{label} auto-release trigger")
     require_contains(failures, text, "workflow_dispatch:", f"{label} manual trigger")
     require_regex(failures, text, r"^\s+version:\s*$", f"{label} version input")
     require_regex(failures, text, r"^\s+dry_run:\s*$", f"{label} dry-run input")
@@ -197,7 +209,7 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     require_contains(
         failures,
         text,
-        "AIDEMEMO_NAPI_EXPECT_VERSION: ${{ inputs.version }}",
+        "AIDEMEMO_NAPI_EXPECT_VERSION: ${{ needs.prepare.outputs.version }}",
         f"{label} version env",
     )
     require_contains(failures, text, "id-token: write", f"{label} OIDC permission")
@@ -254,6 +266,8 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
         fail(failures, "Rust crates registry note", "crates-publish.yml is missing")
     else:
         rust_text = read(rust_workflow)
+        require_contains(failures, rust_text, "workflow_run:", "Rust crates auto-release trigger")
+        require_contains(failures, rust_text, "workflow_dispatch:", "Rust crates manual trigger")
         require_contains(failures, rust_text, "environment: crates-publish", "Rust crates environment")
         require_contains(failures, rust_text, "id-token: write", "Rust crates OIDC permission")
         require_contains(
