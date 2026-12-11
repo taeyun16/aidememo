@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi-win32-x64-msvc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Prebuilt AideMemo native binding for Node.js on Windows MSVC (x64)",
   "main": "aidememo-napi.win32-x64-msvc.node",
   "files": [

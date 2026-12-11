@@ -114,10 +114,11 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> **Release boundary:** Public [`v0.1.0`](https://github.com/taeyun16/aidememo/releases/tag/v0.1.0)
-> packages cover the baseline memory surface; Rex topology, CAS handoffs, and
-> worker-lane features live under [`Unreleased`](CHANGELOG.md) (install from
-> `main` via `cargo install --path crates/aidememo-cli`).
+> **Release boundary:** GitHub [`v0.2.0`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.0)
+> standalone CLI archives (`scripts/install.sh`) ship SQLite 3.51 WAL, Rex
+> 4-tier topology, and CAS handoffs. Until `0.2.0` packages are published to
+> crates.io, PyPI, and npm, install the matching Cargo/SDK versions from a
+> checkout (`cargo install --path crates/aidememo-cli`).
 
 ## Quickstart & Agent Setup
 

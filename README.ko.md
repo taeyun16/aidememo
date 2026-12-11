@@ -112,10 +112,11 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> **릴리스 경계:** 공개 [`v0.1.0`](https://github.com/taeyun16/aidememo/releases/tag/v0.1.0)
-> 패키지는 기본 메모리 표면을 제공하며, Rex 토폴로지·CAS 핸드오프·worker lane은
-> [`Unreleased`](CHANGELOG.md)에 있습니다(다음 릴리스 전까지는
-> `cargo install --path crates/aidememo-cli`로 `main`에서 설치하세요).
+> **릴리스 경계:** GitHub [`v0.2.0`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.0)
+> 독립 CLI 아카이브(`scripts/install.sh`)에는 SQLite 3.51 WAL, Rex 4계층
+> 토폴로지, CAS 핸드오프가 포함됩니다. crates.io·PyPI·npm에 `0.2.0` 패키지가
+> 배포되기 전까지 Cargo/SDK는 체크아웃에서 설치하세요
+> (`cargo install --path crates/aidememo-cli`).
 
 ## 빠른 시작 및 에이전트 설정
 
