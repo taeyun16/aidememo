@@ -35,9 +35,12 @@ OIDC_WORKFLOWS = (
     "aidememo-agent-sdk-publish.yml",
     "aidememo-napi-publish.yml",
     "aidememo-python-publish.yml",
+    "auto-release.yml",
+    "cli-release-assets.yml",
     "crates-publish.yml",
     "hermes-aidememo-publish.yml",
     "pages.yml",
+    "release-cut.yml",
 )
 ACTION_REF_RE = re.compile(r"uses:\s+[^\s@]+@([^\s#]+)")
 COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -104,7 +107,7 @@ def validate_repository_contracts() -> list[str]:
             match = ACTION_REF_RE.search(line)
             if match and not COMMIT_SHA_RE.fullmatch(match.group(1)):
                 failures.append(
-                    f"{name}:{lineno}: OIDC workflow action is not pinned to a commit SHA"
+                    f"{name}:{lineno}: OIDC/release workflow action is not pinned to a 40-char commit SHA"
                 )
 
     ci_local_files: list[Path] = [
