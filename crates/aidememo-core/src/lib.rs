@@ -1070,6 +1070,7 @@ impl AideMemo {
         };
         #[cfg(feature = "semantic")]
         if self.config.search.semantic_index == "hnsw"
+            && self.config.search.semantic_weight > 0.0
             && let Err(e) = self.vector_index_rebuild()
         {
             tracing::warn!("HNSW index rebuild after ingest failed: {e}");

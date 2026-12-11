@@ -16,7 +16,9 @@ fn fixtures_root() -> PathBuf {
 
 fn open_temp_wiki() -> (tempfile::TempDir, AideMemo) {
     let dir = tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.model.auto_download = false;
+    config.search.semantic_weight = 0.0;
     let store_path = dir.path().join("test.sqlite");
     let wiki = AideMemo::open(&store_path, config).unwrap();
     (dir, wiki)

@@ -107,6 +107,7 @@ HOME="$HOME_DIR" "$BIN" config set store.backend "$BACKEND" >/dev/null
 HOME="$HOME_DIR" "$BIN" config set store.lock_retry_ms 3000 >/dev/null
 HOME="$HOME_DIR" "$BIN" config set search.auto_hybrid false >/dev/null
 HOME="$HOME_DIR" "$BIN" config set search.semantic_weight 0 >/dev/null
+HOME="$HOME_DIR" "$BIN" config set model.auto_download false >/dev/null
 backend="$(HOME="$HOME_DIR" "$BIN" config get store.backend)"
 if [[ "$backend" != "$BACKEND" ]]; then
     echo "expected $BACKEND backend, got $backend" >&2
