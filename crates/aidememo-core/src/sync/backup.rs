@@ -1,0 +1,1196 @@
+//! SQLite snapshot backup / restore helpers.
+//!
+//! This module treats object storage as a backup target, not as the hot
+//! database. The hot store remains a local SQLite file; backup creates a
+//! point-in-time SQLite snapshot, writes a manifest, and restore verifies the
+//! manifest before replacing the local store.
+
+#[cfg(feature = "s3")]
+use super::{S3Location, encode_zstd, get_s3_object, put_s3_object, s3_client};
+use super::{decode_compressed_bytes, read_json_file, sha256_bytes_hex, write_json_file};
+use crate::{AideMemoError, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use ulid::Ulid;
+
+const MANIFEST_FILE: &str = "manifest.json";
+const SQLITE_OBJECT: &str = "wiki.sqlite";
+const COLD_SQLITE_OBJECT: &str = "wiki.cold.sqlite";
+#[cfg(feature = "s3")]
+const SQLITE_ZSTD_OBJECT: &str = "wiki.sqlite.zst";
+#[cfg(feature = "s3")]
+const COLD_SQLITE_ZSTD_OBJECT: &str = "wiki.cold.sqlite.zst";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupManifest {
+    pub schema: u32,
+    pub backup_id: String,
+    pub created_at_ms: u64,
+    pub backend: String,
+    pub source_store: String,
+    pub database: BackupDatabase,
+    /// Optional backend-specific cold-tier snapshot. Older manifests omit
+    /// this field and restore as a hot-only backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_database: Option<BackupDatabase>,
+    /// High-water sync cursor for the snapshot contents. Branch push uses this
+    /// as the compact delta base. Older backup manifests omit it; branch push
+    /// can still fall back to a full-state segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_cursor: Option<BackupSyncCursor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupDatabase {
+    pub object: String,
+    pub compression: String,
+    pub stored_bytes: u64,
+    pub stored_sha256: String,
+    pub sqlite_bytes: u64,
+    pub sqlite_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupSyncCursor {
+    pub entity: Option<String>,
+    pub fact: Option<String>,
+    pub entity_updated_at: Option<u64>,
+    #[serde(default)]
+    pub entity_updated_id: Option<String>,
+    pub fact_updated_at: Option<u64>,
+    #[serde(default)]
+    pub fact_updated_id: Option<String>,
+    #[serde(default)]
+    pub relation_created_at: Option<u64>,
+    #[serde(default)]
+    pub relation_key: Option<String>,
+    #[serde(default)]
+    pub relation_generation: Option<String>,
+    #[serde(default)]
+    pub relation_scan_key: Option<String>,
+}
+
+impl BackupSyncCursor {
+    pub fn from_sync(cursor: crate::sync::SyncCursor) -> Self {
+        Self {
+            entity: cursor.entity.map(|id| id.0.to_string()),
+            fact: cursor.fact.map(|id| id.0.to_string()),
+            entity_updated_at: cursor.entity_updated_at,
+            entity_updated_id: cursor.entity_updated_id.map(|id| id.0.to_string()),
+            fact_updated_at: cursor.fact_updated_at,
+            fact_updated_id: cursor.fact_updated_id.map(|id| id.0.to_string()),
+            relation_created_at: cursor.relation_created_at,
+            relation_key: cursor.relation_key,
+            relation_generation: cursor.relation_generation,
+            relation_scan_key: cursor.relation_scan_key,
+        }
+    }
+
+    pub fn to_sync(&self) -> Result<crate::sync::SyncCursor> {
+        let parse = |name: &str, value: &Option<String>| -> Result<Option<Ulid>> {
+            value
+                .as_deref()
+                .map(|raw| {
+                    Ulid::from_string(raw).map_err(|source| {
+                        AideMemoError::InvalidInput(format!(
+                            "invalid backup sync cursor {name} ULID `{raw}`: {source}"
+                        ))
+                    })
+                })
+                .transpose()
+        };
+        Ok(crate::sync::SyncCursor {
+            entity: parse("entity", &self.entity)?.map(crate::EntityId),
+            fact: parse("fact", &self.fact)?.map(crate::FactId),
+            entity_updated_at: self.entity_updated_at,
+            entity_updated_id: parse("entity_updated_id", &self.entity_updated_id)?
+                .map(crate::EntityId),
+            fact_updated_at: self.fact_updated_at,
+            fact_updated_id: parse("fact_updated_id", &self.fact_updated_id)?.map(crate::FactId),
+            relation_created_at: self.relation_created_at,
+            relation_key: self.relation_key.clone(),
+            relation_generation: self.relation_generation.clone(),
+            relation_scan_key: self.relation_scan_key.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupCreateReport {
+    pub manifest: BackupManifest,
+    pub destination: String,
+    pub manifest_uri: String,
+    pub database_uri: String,
+    pub cold_database_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupRestoreReport {
+    pub manifest: BackupManifest,
+    pub source: String,
+    pub restored_store: String,
+    pub previous_store: Option<String>,
+    /// Cold tier restored from the manifest, if one was present.
+    pub restored_cold_store: Option<String>,
+    /// Existing cold tier moved aside by `--force`. For hot-only legacy
+    /// backups this is the explicit stale-archive policy: never leave
+    /// unmanifested cold facts attached to the restored store.
+    pub previous_cold_store: Option<String>,
+    pub removed_sidecars: Vec<String>,
+}
+
+struct PreparedBackup {
+    manifest: BackupManifest,
+    hot_stored: Vec<u8>,
+    cold_stored: Option<Vec<u8>>,
+}
+
+fn prepare_backup_bundle(
+    store_path: &Path,
+    backend: &str,
+    compress: bool,
+) -> Result<PreparedBackup> {
+    ensure_sqlite_backend(backend)?;
+    let backup_id = format!("backup-{}", Ulid::new());
+    let snapshots = snapshot_sqlite_tiers(store_path, backend)?;
+    let sync_cursor = snapshot_sync_cursor(snapshots.hot.path(), backend)?;
+
+    let (hot_obj, compression) = if compress {
+        #[cfg(feature = "s3")]
+        {
+            (SQLITE_ZSTD_OBJECT, "zstd")
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            return Err(AideMemoError::InvalidInput(
+                "compressed backups require the `s3` feature".to_string(),
+            ));
+        }
+    } else {
+        (SQLITE_OBJECT, "none")
+    };
+    let cold_obj = if compress {
+        #[cfg(feature = "s3")]
+        {
+            COLD_SQLITE_ZSTD_OBJECT
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            unreachable!()
+        }
+    } else {
+        COLD_SQLITE_OBJECT
+    };
+
+    let (database, hot_stored) =
+        package_tier_snapshot(snapshots.hot.path(), hot_obj, compression, compress)?;
+    let cold_pair = snapshots
+        .cold
+        .as_ref()
+        .map(|s| package_tier_snapshot(s.path(), cold_obj, compression, compress))
+        .transpose()?;
+
+    let manifest = BackupManifest {
+        schema: 1,
+        backup_id,
+        created_at_ms: crate::time::current_epoch_ms(),
+        backend: canonical_sqlite_backend(backend).to_string(),
+        source_store: store_path.display().to_string(),
+        database,
+        cold_database: cold_pair.as_ref().map(|(db, _)| db.clone()),
+        sync_cursor,
+    };
+
+    Ok(PreparedBackup {
+        manifest,
+        hot_stored,
+        cold_stored: cold_pair.map(|(_, bytes)| bytes),
+    })
+}
+
+fn package_tier_snapshot(
+    snapshot_path: &Path,
+    object: &str,
+    compression: &str,
+    compress: bool,
+) -> Result<(BackupDatabase, Vec<u8>)> {
+    let sqlite_bytes = read_snapshot_bytes(snapshot_path)?;
+    let stored = if compress {
+        #[cfg(feature = "s3")]
+        {
+            encode_zstd(&sqlite_bytes, "backup")?
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            let _ = &sqlite_bytes;
+            unreachable!()
+        }
+    } else {
+        sqlite_bytes.clone()
+    };
+    Ok((
+        database_manifest(object, compression, &stored, &sqlite_bytes),
+        stored,
+    ))
+}
+
+pub fn create_local_backup(
+    store_path: &Path,
+    backend: &str,
+    destination_dir: &Path,
+) -> Result<BackupCreateReport> {
+    let bundle = prepare_backup_bundle(store_path, backend, false)?;
+    let output_dir = destination_dir.join(&bundle.manifest.backup_id);
+    std::fs::create_dir_all(&output_dir).map_err(|source| AideMemoError::StoreOpen {
+        path: output_dir.clone(),
+        source: Box::new(source),
+    })?;
+
+    let db_path = output_dir.join(&bundle.manifest.database.object);
+    write_backup_blob(&db_path, &bundle.hot_stored)?;
+    let cold_database_uri = match (&bundle.manifest.cold_database, &bundle.cold_stored) {
+        (Some(cold_db), Some(cold_bytes)) => {
+            let cold_path = output_dir.join(&cold_db.object);
+            write_backup_blob(&cold_path, cold_bytes)?;
+            Some(cold_path.display().to_string())
+        }
+        _ => None,
+    };
+
+    let manifest_path = output_dir.join(MANIFEST_FILE);
+    write_manifest(&manifest_path, &bundle.manifest)?;
+
+    Ok(BackupCreateReport {
+        manifest: bundle.manifest,
+        destination: output_dir.display().to_string(),
+        manifest_uri: manifest_path.display().to_string(),
+        database_uri: db_path.display().to_string(),
+        cold_database_uri,
+    })
+}
+
+fn write_backup_blob(path: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes).map_err(|source| AideMemoError::StoreWrite {
+        table: "backup",
+        key: path.display().to_string(),
+        source: Box::new(source),
+    })
+}
+
+pub fn restore_local_backup(
+    source_dir: &Path,
+    target_store_path: &Path,
+    backend: &str,
+    force: bool,
+) -> Result<BackupRestoreReport> {
+    ensure_sqlite_backend(backend)?;
+    let manifest = read_manifest(&source_dir.join(MANIFEST_FILE))?;
+    validate_manifest_metadata(&manifest, Some(backend))?;
+    let read_obj = |name: &str| {
+        std::fs::read(source_dir.join(name)).map_err(|source| AideMemoError::StoreRead {
+            table: "backup",
+            key: name.to_string(),
+            source: Box::new(source),
+        })
+    };
+    let stored = read_obj(&manifest.database.object)?;
+    let cold_stored = manifest
+        .cold_database
+        .as_ref()
+        .map(|db| read_obj(&db.object))
+        .transpose()?;
+    restore_from_stored_bytes(
+        source_dir.display().to_string(),
+        stored,
+        cold_stored,
+        manifest,
+        target_store_path,
+        backend,
+        force,
+    )
+}
+
+#[cfg(feature = "s3")]
+pub async fn create_s3_backup(
+    store_path: &Path,
+    backend: &str,
+    destination: &str,
+) -> Result<BackupCreateReport> {
+    let location = S3Location::parse(destination, "backup")?;
+    let bundle = prepare_backup_bundle(store_path, backend, true)?;
+    let prefix = location.join(&bundle.manifest.backup_id);
+
+    let db_key = prefix.object_key(&bundle.manifest.database.object);
+    let manifest_bytes =
+        serde_json::to_vec_pretty(&bundle.manifest).map_err(|source| AideMemoError::Serialize {
+            context: "backup manifest".to_string(),
+            source,
+        })?;
+    let manifest_key = prefix.object_key(MANIFEST_FILE);
+    let client = s3_client().await;
+    put_s3_object(&client, &prefix.bucket, &db_key, bundle.hot_stored).await?;
+    let cold_database_uri = match (&bundle.manifest.cold_database, bundle.cold_stored) {
+        (Some(cold_db), Some(cold_bytes)) => {
+            let key = prefix.object_key(&cold_db.object);
+            put_s3_object(&client, &prefix.bucket, &key, cold_bytes).await?;
+            Some(format!("s3://{}/{}", prefix.bucket, key))
+        }
+        _ => None,
+    };
+    put_s3_object(&client, &prefix.bucket, &manifest_key, manifest_bytes).await?;
+
+    Ok(BackupCreateReport {
+        manifest: bundle.manifest,
+        destination: prefix.to_uri(),
+        manifest_uri: format!("s3://{}/{}", prefix.bucket, manifest_key),
+        database_uri: format!("s3://{}/{}", prefix.bucket, db_key),
+        cold_database_uri,
+    })
+}
+
+#[cfg(feature = "s3")]
+pub async fn restore_s3_backup(
+    source: &str,
+    target_store_path: &Path,
+    backend: &str,
+    force: bool,
+) -> Result<BackupRestoreReport> {
+    ensure_sqlite_backend(backend)?;
+    let location = S3Location::parse(source, "backup")?;
+    let client = s3_client().await;
+    let manifest = read_s3_manifest(&client, &location).await?;
+    validate_manifest_metadata(&manifest, Some(backend))?;
+    let stored = get_s3_object(
+        &client,
+        &location.bucket,
+        &location.object_key(&manifest.database.object),
+    )
+    .await?;
+    let cold_stored = match &manifest.cold_database {
+        Some(db) => {
+            Some(get_s3_object(&client, &location.bucket, &location.object_key(&db.object)).await?)
+        }
+        None => None,
+    };
+    restore_from_stored_bytes(
+        location.to_uri(),
+        stored,
+        cold_stored,
+        manifest,
+        target_store_path,
+        backend,
+        force,
+    )
+}
+
+pub fn read_local_backup_manifest(source_dir: &Path) -> Result<BackupManifest> {
+    let manifest = read_manifest(&source_dir.join(MANIFEST_FILE))?;
+    validate_manifest_metadata(&manifest, None)?;
+    Ok(manifest)
+}
+
+#[cfg(feature = "s3")]
+pub async fn read_s3_backup_manifest(source: &str) -> Result<BackupManifest> {
+    let location = S3Location::parse(source, "backup")?;
+    let client = s3_client().await;
+    let manifest = read_s3_manifest(&client, &location).await?;
+    validate_manifest_metadata(&manifest, None)?;
+    Ok(manifest)
+}
+
+#[cfg(feature = "s3")]
+async fn read_s3_manifest(
+    client: &aws_sdk_s3::Client,
+    location: &S3Location,
+) -> Result<BackupManifest> {
+    let manifest_key = location.object_key(MANIFEST_FILE);
+    let manifest_bytes = get_s3_object(client, &location.bucket, &manifest_key).await?;
+    serde_json::from_slice(&manifest_bytes).map_err(|source| AideMemoError::Deserialize {
+        context: "backup manifest".to_string(),
+        source,
+    })
+}
+
+pub fn is_s3_uri(value: &str) -> bool {
+    value.starts_with("s3://")
+}
+
+struct StagedRestoreFiles {
+    hot_tmp: tempfile::NamedTempFile,
+    cold_tmp: Option<tempfile::NamedTempFile>,
+    target_cold_path: PathBuf,
+}
+
+fn stage_restore_files(
+    manifest: &BackupManifest,
+    stored: &[u8],
+    cold_stored: Option<&[u8]>,
+    target_store_path: &Path,
+    backend: &str,
+    force: bool,
+) -> Result<StagedRestoreFiles> {
+    validate_manifest_metadata(manifest, Some(backend))?;
+    validate_stored_database("hot", &manifest.database, stored)?;
+    let sqlite_bytes = decode_validated_database("hot", &manifest.database, stored)?;
+    let cold_sqlite_bytes = match (&manifest.cold_database, cold_stored) {
+        (Some(database), Some(stored)) => {
+            Some(decode_validated_database("cold", database, stored)?)
+        }
+        (Some(_), None) => {
+            return Err(AideMemoError::InvalidInput(
+                "backup manifest references a cold-tier payload that is missing".to_string(),
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(AideMemoError::InvalidInput(
+                "backup supplied an unmanifested cold-tier payload".to_string(),
+            ));
+        }
+        (None, None) => None,
+    };
+
+    let parent = target_store_path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| AideMemoError::StoreOpen {
+        path: parent.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    let hot_tmp = restore_temp_file(parent, &sqlite_bytes)?;
+    let cold_tmp = cold_sqlite_bytes
+        .as_deref()
+        .map(|bytes| restore_temp_file(parent, bytes))
+        .transpose()?;
+    let target_cold_path = crate::archive::cold_path_for_backend(target_store_path, backend);
+
+    if (target_store_path.exists() || target_cold_path.exists()) && !force {
+        return Err(AideMemoError::InvalidInput(format!(
+            "target store {} or its cold tier already exists; pass --force to replace it",
+            target_store_path.display(),
+        )));
+    }
+
+    Ok(StagedRestoreFiles {
+        hot_tmp,
+        cold_tmp,
+        target_cold_path,
+    })
+}
+
+fn restore_from_stored_bytes(
+    source: String,
+    stored: Vec<u8>,
+    cold_stored: Option<Vec<u8>>,
+    manifest: BackupManifest,
+    target_store_path: &Path,
+    backend: &str,
+    force: bool,
+) -> Result<BackupRestoreReport> {
+    let staged = stage_restore_files(
+        &manifest,
+        &stored,
+        cold_stored.as_deref(),
+        target_store_path,
+        backend,
+        force,
+    )?;
+
+    let previous_base = previous_store_path(target_store_path);
+    let previous_cold_path = crate::archive::cold_path_for_backend(&previous_base, backend);
+
+    // Preserve complete, checkpointed SQLite snapshots before touching WAL /
+    // SHM. Renaming only the main file would make `.restore-prev` silently
+    // omit committed pages that still live in WAL.
+    let previous_store = preserve_existing_store(target_store_path, &previous_base)?;
+    let previous_cold_store =
+        preserve_existing_store(&staged.target_cold_path, &previous_cold_path)?;
+
+    let mut removed_sidecars = remove_restore_sidecars(target_store_path)?;
+    removed_sidecars.extend(remove_restore_sidecars(&staged.target_cold_path)?);
+
+    let rollback = |err: AideMemoError| {
+        restore_error_with_rollback(
+            err,
+            previous_store.as_deref(),
+            target_store_path,
+            previous_cold_store.as_deref(),
+            &staged.target_cold_path,
+        )
+    };
+
+    remove_store_file(target_store_path).map_err(&rollback)?;
+    remove_store_file(&staged.target_cold_path).map_err(&rollback)?;
+    rename_staged_file(staged.hot_tmp.path(), target_store_path).map_err(&rollback)?;
+
+    let restored_cold_store = if let Some(cold_tmp) = staged.cold_tmp {
+        rename_staged_file(cold_tmp.path(), &staged.target_cold_path).map_err(&rollback)?;
+        Some(staged.target_cold_path.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(BackupRestoreReport {
+        manifest,
+        source,
+        restored_store: target_store_path.display().to_string(),
+        previous_store: previous_store.map(|path| path.display().to_string()),
+        restored_cold_store,
+        previous_cold_store: previous_cold_store.map(|path| path.display().to_string()),
+        removed_sidecars,
+    })
+}
+
+fn rename_staged_file(from: &Path, to: &Path) -> Result<()> {
+    std::fs::rename(from, to).map_err(|source| AideMemoError::StoreWrite {
+        table: "backup_restore",
+        key: to.display().to_string(),
+        source: Box::new(source),
+    })
+}
+
+fn restore_temp_file(parent: &Path, sqlite_bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| AideMemoError::StoreOpen {
+            path: parent.to_path_buf(),
+            source: Box::new(source),
+        })?;
+    std::fs::write(tmp.path(), sqlite_bytes).map_err(|source| AideMemoError::StoreWrite {
+        table: "backup_restore",
+        key: tmp.path().display().to_string(),
+        source: Box::new(source),
+    })?;
+    validate_sqlite_file(tmp.path())?;
+    Ok(tmp)
+}
+
+fn preserve_existing_store(store_path: &Path, previous_path: &Path) -> Result<Option<PathBuf>> {
+    if !store_path.exists() {
+        return Ok(None);
+    }
+
+    checkpoint_sqlite_for_restore(store_path)?;
+    let parent = previous_path.parent().unwrap_or_else(|| Path::new("."));
+    let staged =
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| AideMemoError::StoreOpen {
+            path: parent.to_path_buf(),
+            source: Box::new(source),
+        })?;
+    snapshot_sqlite(store_path, staged.path())?;
+    validate_sqlite_file(staged.path())?;
+
+    // A previous safety copy may itself have stale sidecars from a manual
+    // inspection. Remove those only after the new snapshot is ready.
+    let _ = remove_restore_sidecars(previous_path)?;
+    remove_store_file(previous_path)?;
+    std::fs::rename(staged.path(), previous_path).map_err(|source| AideMemoError::StoreWrite {
+        table: "backup_restore_previous",
+        key: previous_path.display().to_string(),
+        source: Box::new(source),
+    })?;
+    Ok(Some(previous_path.to_path_buf()))
+}
+
+fn checkpoint_sqlite_for_restore(store_path: &Path) -> Result<()> {
+    let conn = rusqlite::Connection::open_with_flags(
+        store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .map_err(|source| AideMemoError::StoreOpen {
+        path: store_path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    conn.busy_timeout(std::time::Duration::ZERO)
+        .map_err(|source| AideMemoError::StoreWrite {
+            table: "backup_restore_checkpoint",
+            key: store_path.display().to_string(),
+            source: Box::new(source),
+        })?;
+    let (busy, _log_frames, _checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(|source| checkpoint_restore_error(store_path, source))?;
+    if busy != 0 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "target store {} is busy; stop its daemon and all readers/writers before restore",
+            store_path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn checkpoint_restore_error(store_path: &Path, source: rusqlite::Error) -> AideMemoError {
+    let busy = matches!(
+        &source,
+        rusqlite::Error::SqliteFailure(error, _)
+            if matches!(
+                error.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    );
+    if busy {
+        AideMemoError::InvalidInput(format!(
+            "target store {} is busy; stop its daemon and all readers/writers before restore",
+            store_path.display()
+        ))
+    } else {
+        AideMemoError::StoreWrite {
+            table: "backup_restore_checkpoint",
+            key: store_path.display().to_string(),
+            source: Box::new(source),
+        }
+    }
+}
+
+fn remove_store_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(AideMemoError::StoreWrite {
+            table: "backup_restore",
+            key: path.display().to_string(),
+            source: Box::new(source),
+        }),
+    }
+}
+
+fn restore_error_with_rollback(
+    restore_error: AideMemoError,
+    previous_store: Option<&Path>,
+    target_store: &Path,
+    previous_cold_store: Option<&Path>,
+    target_cold_store: &Path,
+) -> AideMemoError {
+    combine_restore_and_rollback_error(
+        restore_error,
+        rollback_preserved_stores(
+            previous_store,
+            target_store,
+            previous_cold_store,
+            target_cold_store,
+        ),
+    )
+}
+
+fn combine_restore_and_rollback_error(
+    restore_error: AideMemoError,
+    rollback_result: Result<()>,
+) -> AideMemoError {
+    match rollback_result {
+        Ok(()) => restore_error,
+        Err(rollback_error) => AideMemoError::Internal(format!(
+            "backup restore failed: {restore_error}; rollback also failed: {rollback_error}"
+        )),
+    }
+}
+
+fn rollback_preserved_stores(
+    previous_store: Option<&Path>,
+    target_store: &Path,
+    previous_cold_store: Option<&Path>,
+    target_cold_store: &Path,
+) -> Result<()> {
+    rollback_preserved_stores_with(
+        previous_store,
+        target_store,
+        previous_cold_store,
+        target_cold_store,
+        restore_preserved_copy,
+    )
+}
+
+fn rollback_preserved_stores_with<F>(
+    previous_store: Option<&Path>,
+    target_store: &Path,
+    previous_cold_store: Option<&Path>,
+    target_cold_store: &Path,
+    mut restore: F,
+) -> Result<()>
+where
+    F: FnMut(Option<&Path>, &Path) -> Result<()>,
+{
+    let hot_result = restore(previous_store, target_store);
+    let cold_result = restore(previous_cold_store, target_cold_store);
+    match (hot_result, cold_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Err(hot_error), Err(cold_error)) => Err(AideMemoError::Internal(format!(
+            "hot rollback failed: {hot_error}; cold rollback failed: {cold_error}"
+        ))),
+    }
+}
+
+fn restore_preserved_copy(previous: Option<&Path>, target: &Path) -> Result<()> {
+    restore_preserved_copy_with(previous, target, |from, to| std::fs::copy(from, to))
+}
+
+fn restore_preserved_copy_with<F>(
+    previous: Option<&Path>,
+    target: &Path,
+    copy_file: F,
+) -> Result<()>
+where
+    F: FnOnce(&Path, &Path) -> std::io::Result<u64>,
+{
+    if let Some(previous) = previous {
+        let parent = target.parent().unwrap_or_else(|| Path::new("."));
+        let staged =
+            tempfile::NamedTempFile::new_in(parent).map_err(|source| AideMemoError::StoreOpen {
+                path: parent.to_path_buf(),
+                source: Box::new(source),
+            })?;
+        copy_file(previous, staged.path()).map_err(|source| AideMemoError::StoreWrite {
+            table: "backup_restore_rollback",
+            key: target.display().to_string(),
+            source: Box::new(source),
+        })?;
+        validate_sqlite_file(staged.path())?;
+        std::fs::rename(staged.path(), target).map_err(|source| AideMemoError::StoreWrite {
+            table: "backup_restore_rollback",
+            key: target.display().to_string(),
+            source: Box::new(source),
+        })?;
+        validate_sqlite_file(target)
+    } else {
+        remove_store_file(target)
+    }
+}
+
+fn snapshot_sqlite(store_path: &Path, snapshot_path: &Path) -> Result<()> {
+    if !store_path.exists() {
+        return Err(AideMemoError::InvalidInput(format!(
+            "store path does not exist: {}",
+            store_path.display()
+        )));
+    }
+    let source = rusqlite::Connection::open_with_flags(
+        store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|source| AideMemoError::StoreOpen {
+        path: store_path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    source
+        .backup(
+            rusqlite::MAIN_DB,
+            snapshot_path,
+            None::<fn(rusqlite::backup::Progress)>,
+        )
+        .map_err(|source| AideMemoError::StoreWrite {
+            table: "backup",
+            key: snapshot_path.display().to_string(),
+            source: Box::new(source),
+        })
+}
+
+struct SqliteTierSnapshots {
+    hot: tempfile::NamedTempFile,
+    cold: Option<tempfile::NamedTempFile>,
+}
+
+/// Take the hot snapshot first, then the cold snapshot. Archiving commits the
+/// cold write before deleting hot, so this ordering cannot lose a fact. If an
+/// archive straddles the two snapshots, the FactId can appear in both; cold is
+/// the later tier and wins, so remove those records from the hot snapshot.
+///
+/// A fact and its entity can also be created after the first hot snapshot and
+/// archived before the cold snapshot. Take a second hot metadata snapshot so
+/// reconciliation can copy only entities required by those cold facts into
+/// the first hot snapshot.
+fn snapshot_sqlite_tiers(store_path: &Path, backend: &str) -> Result<SqliteTierSnapshots> {
+    let hot = new_snapshot_temp_file()?;
+    snapshot_sqlite(store_path, hot.path())?;
+    validate_sqlite_file(hot.path())?;
+
+    let cold_source = crate::archive::cold_path_for_backend(store_path, backend);
+    let cold = if cold_source.exists() {
+        let snapshot = new_snapshot_temp_file()?;
+        snapshot_sqlite(&cold_source, snapshot.path())?;
+        validate_sqlite_file(snapshot.path())?;
+        let later_hot = new_snapshot_temp_file()?;
+        snapshot_sqlite(store_path, later_hot.path())?;
+        validate_sqlite_file(later_hot.path())?;
+        reconcile_hot_cold_snapshots(hot.path(), snapshot.path(), later_hot.path())?;
+        validate_sqlite_file(hot.path())?;
+        Some(snapshot)
+    } else {
+        None
+    };
+
+    Ok(SqliteTierSnapshots { hot, cold })
+}
+
+fn new_snapshot_temp_file() -> Result<tempfile::NamedTempFile> {
+    tempfile::NamedTempFile::new().map_err(|source| AideMemoError::StoreOpen {
+        path: std::env::temp_dir(),
+        source: Box::new(source),
+    })
+}
+
+fn read_snapshot_bytes(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path)
+        .map_err(|source| AideMemoError::FileRead(path.to_path_buf(), source.to_string()))
+}
+
+fn reconcile_hot_cold_snapshots(
+    hot_snapshot: &Path,
+    cold_snapshot: &Path,
+    later_hot_snapshot: &Path,
+) -> Result<()> {
+    let mut hot =
+        rusqlite::Connection::open(hot_snapshot).map_err(|source| AideMemoError::StoreOpen {
+            path: hot_snapshot.to_path_buf(),
+            source: Box::new(source),
+        })?;
+    attach_db(&hot, "cold_snapshot", "backup_cold_snapshot", cold_snapshot)?;
+    attach_db(
+        &hot,
+        "later_hot_snapshot",
+        "backup_later_hot_snapshot",
+        later_hot_snapshot,
+    )?;
+
+    let reconcile = run_reconcile_tx(&mut hot);
+    let detach_later = hot.execute_batch("DETACH DATABASE later_hot_snapshot");
+    let detach_cold = hot.execute_batch("DETACH DATABASE cold_snapshot");
+    let (missing_entity_refs, missing_canonical_names) =
+        reconcile.map_err(|source| AideMemoError::StoreWrite {
+            table: "backup_tier_reconcile",
+            key: hot_snapshot.display().to_string(),
+            source: Box::new(source),
+        })?;
+    for (res, path) in [
+        (detach_later, later_hot_snapshot),
+        (detach_cold, cold_snapshot),
+    ] {
+        res.map_err(|source| AideMemoError::StoreWrite {
+            table: "backup_tier_reconcile",
+            key: path.display().to_string(),
+            source: Box::new(source),
+        })?;
+    }
+    if missing_entity_refs != 0 || missing_canonical_names != 0 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup cold snapshot has {missing_entity_refs} unresolved entity references and \
+             {missing_canonical_names} entities without canonical name mappings"
+        )));
+    }
+    Ok(())
+}
+
+fn attach_db(
+    conn: &rusqlite::Connection,
+    alias: &str,
+    table: &'static str,
+    path: &Path,
+) -> Result<()> {
+    conn.execute(
+        &format!("ATTACH DATABASE ?1 AS {alias}"),
+        rusqlite::params![path.to_string_lossy().as_ref()],
+    )
+    .map_err(|source| AideMemoError::StoreRead {
+        table,
+        key: path.display().to_string(),
+        source: Box::new(source),
+    })?;
+    Ok(())
+}
+
+fn run_reconcile_tx(
+    hot: &mut rusqlite::Connection,
+) -> std::result::Result<(i64, i64), rusqlite::Error> {
+    let tx = hot.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE backup_missing_entities (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         INSERT INTO backup_missing_entities (id)
+         SELECT DISTINCT cold_entity.entity_id
+         FROM cold_snapshot.fact_entities AS cold_entity
+         LEFT JOIN main.entities AS hot_entity ON hot_entity.id = cold_entity.entity_id
+         WHERE hot_entity.id IS NULL;
+
+         INSERT INTO main.entities (id, name, name_lower, entity_type, updated_at, record_json)
+         SELECT l.id, l.name, l.name_lower, l.entity_type, l.updated_at, l.record_json
+         FROM later_hot_snapshot.entities AS l
+         JOIN backup_missing_entities AS m ON m.id = l.id;
+
+         INSERT INTO main.entity_names (name_lower, entity_id)
+         SELECT l.name_lower, l.entity_id
+         FROM later_hot_snapshot.entity_names AS l
+         JOIN backup_missing_entities AS m ON m.id = l.entity_id;",
+    )?;
+    for table in ["facts_fts", "fact_entities"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE fact_id IN (SELECT id FROM cold_snapshot.facts)"),
+            [],
+        )?;
+    }
+    let has_trigram: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'facts_trigram')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_trigram {
+        tx.execute(
+            "DELETE FROM facts_trigram WHERE fact_id IN (SELECT id FROM cold_snapshot.facts)",
+            [],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM facts WHERE id IN (SELECT id FROM cold_snapshot.facts)",
+        [],
+    )?;
+    let missing_entity_refs: i64 = tx.query_row(
+        "SELECT COUNT(DISTINCT cold_entity.entity_id)
+         FROM cold_snapshot.fact_entities AS cold_entity
+         LEFT JOIN main.entities AS hot_entity ON hot_entity.id = cold_entity.entity_id
+         WHERE hot_entity.id IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let missing_canonical_names: i64 = tx.query_row(
+        "SELECT COUNT(DISTINCT cold_entity.entity_id)
+         FROM cold_snapshot.fact_entities AS cold_entity
+         JOIN main.entities AS hot_entity ON hot_entity.id = cold_entity.entity_id
+         LEFT JOIN main.entity_names AS hot_name
+           ON hot_name.entity_id = hot_entity.id AND hot_name.name_lower = hot_entity.name_lower
+         WHERE hot_name.entity_id IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if missing_entity_refs == 0 && missing_canonical_names == 0 {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
+    }
+    Ok((missing_entity_refs, missing_canonical_names))
+}
+
+fn validate_sqlite_file(path: &Path) -> Result<()> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|source| AideMemoError::StoreOpen {
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            })?;
+    let status: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|source| AideMemoError::StoreRead {
+            table: "sqlite_integrity_check",
+            key: path.display().to_string(),
+            source: Box::new(source),
+        })?;
+    if status == "ok" {
+        Ok(())
+    } else {
+        Err(AideMemoError::InvalidInput(format!(
+            "SQLite integrity_check failed for {}: {}",
+            path.display(),
+            status
+        )))
+    }
+}
+
+fn ensure_sqlite_backend(backend: &str) -> Result<()> {
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "" | "sqlite" | "libsqlite" => Ok(()),
+        other => Err(AideMemoError::InvalidInput(format!(
+            "backup/restore currently supports SQLite stores only, got backend `{other}`"
+        ))),
+    }
+}
+
+fn snapshot_sync_cursor(snapshot_path: &Path, backend: &str) -> Result<Option<BackupSyncCursor>> {
+    let mut config = crate::Config::default();
+    config.store.backend = canonical_sqlite_backend(backend).to_string();
+    config.store.path = snapshot_path.display().to_string();
+    let snapshot = crate::AideMemo::open(snapshot_path, config)?;
+    let mut cursor = crate::sync::SyncCursor::default();
+
+    // A full export first advances the insert high-water marks. Inserts do
+    // not advance update watermarks, by design, so drain the immutable
+    // snapshot until an export is empty before persisting the backup cursor.
+    // Otherwise `branch push --base` would replay every baseline entity/fact
+    // once as an update instead of exporting only post-backup changes.
+    loop {
+        let mut output = Vec::new();
+        let emitted = snapshot.sync_export(
+            crate::sync::SyncExportOpts {
+                since: cursor,
+                include_relations: true,
+                ..Default::default()
+            },
+            &mut output,
+        )?;
+        let jsonl = std::str::from_utf8(&output).map_err(|source| {
+            AideMemoError::Internal(format!("backup sync cursor UTF-8: {source}"))
+        })?;
+        cursor = crate::sync::cursor_from_jsonl(jsonl)?;
+        if emitted == 0 {
+            return Ok(Some(BackupSyncCursor::from_sync(cursor)));
+        }
+    }
+}
+
+fn canonical_sqlite_backend(backend: &str) -> &str {
+    if backend.trim().eq_ignore_ascii_case("libsqlite") {
+        "libsqlite"
+    } else {
+        "sqlite"
+    }
+}
+
+fn write_manifest(path: &Path, manifest: &BackupManifest) -> Result<()> {
+    write_json_file(path, manifest, "backup_manifest", "backup manifest")
+}
+
+fn read_manifest(path: &Path) -> Result<BackupManifest> {
+    read_json_file(path, "backup_manifest", "backup manifest")
+}
+
+/// Validate every manifest field that influences object lookup before any
+/// referenced payload is read. Backup objects deliberately live directly
+/// under one backup prefix; accepting paths here would turn a signed/checksummed
+/// manifest into a local path traversal or an arbitrary S3-key selector.
+fn validate_manifest_metadata(
+    manifest: &BackupManifest,
+    restore_backend: Option<&str>,
+) -> Result<()> {
+    if manifest.schema != 1 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "unsupported backup manifest schema {}",
+            manifest.schema
+        )));
+    }
+    ensure_manifest_sqlite_backend(&manifest.backend)?;
+    if let Some(backend) = restore_backend {
+        ensure_sqlite_backend(backend)?;
+    }
+    validate_manifest_object("hot", &manifest.database.object)?;
+    if let Some(cold) = &manifest.cold_database {
+        validate_manifest_object("cold", &cold.object)?;
+        if cold.object.eq_ignore_ascii_case(&manifest.database.object) {
+            return Err(AideMemoError::InvalidInput(
+                "backup hot and cold payload objects must be distinct".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_manifest_sqlite_backend(backend: &str) -> Result<()> {
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "sqlite" | "libsqlite" => Ok(()),
+        other => Err(AideMemoError::InvalidInput(format!(
+            "backup manifest backend `{other}` is not SQLite-compatible"
+        ))),
+    }
+}
+
+fn validate_manifest_object(tier: &str, object: &str) -> Result<()> {
+    let path = Path::new(object);
+    let simple_filename = !object.is_empty()
+        && object != "."
+        && object != ".."
+        && !object.chars().any(char::is_control)
+        && !object.contains('/')
+        && !object.contains('\\')
+        && path
+            .file_name()
+            .is_some_and(|name| name == path.as_os_str());
+    if !simple_filename {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup {tier} object must be a simple relative filename"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_stored_database(tier: &str, database: &BackupDatabase, stored: &[u8]) -> Result<()> {
+    if database.stored_bytes != stored.len() as u64 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup {tier} stored payload size mismatch"
+        )));
+    }
+    let actual = sha256_hex(stored);
+    if database.stored_sha256 != actual {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup {tier} stored payload checksum mismatch"
+        )));
+    }
+    Ok(())
+}
+
+fn decode_validated_database(
+    tier: &str,
+    database: &BackupDatabase,
+    stored: &[u8],
+) -> Result<Vec<u8>> {
+    validate_stored_database(tier, database, stored)?;
+    let sqlite_bytes = decode_compressed_bytes(&database.compression, stored, "backup")?;
+    if sqlite_bytes.len() as u64 != database.sqlite_bytes {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup {tier} SQLite payload size mismatch"
+        )));
+    }
+    if sha256_bytes_hex(&sqlite_bytes) != database.sqlite_sha256 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "backup {tier} SQLite payload checksum mismatch"
+        )));
+    }
+    Ok(sqlite_bytes)
+}
+
+fn database_manifest(
+    object: &str,
+    compression: &str,
+    stored: &[u8],
+    sqlite: &[u8],
+) -> BackupDatabase {
+    BackupDatabase {
+        object: object.to_string(),
+        compression: compression.to_string(),
+        stored_bytes: stored.len() as u64,
+        stored_sha256: sha256_bytes_hex(stored),
+        sqlite_bytes: sqlite.len() as u64,
+        sqlite_sha256: sha256_bytes_hex(sqlite),
+    }
+}
+
+fn remove_restore_sidecars(store_path: &Path) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for path in [
+        append_suffix(store_path, "-wal"),
+        append_suffix(store_path, "-shm"),
+        store_path.with_extension("hnsw.bin"),
+    ] {
+        if remove_file_if_present(&path)? {
+            removed.push(path.display().to_string());
+        }
+    }
+    Ok(removed)
+}
+
+fn remove_file_if_present(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(AideMemoError::StoreWrite {
+            table: "backup_restore",
+            key: path.display().to_string(),
+            source: Box::new(source),
+        }),
+    }
+}
+
+fn previous_store_path(store_path: &Path) -> PathBuf {
+    append_suffix(store_path, ".restore-prev")
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    sha256_bytes_hex(bytes)
+}

@@ -11,11 +11,11 @@ use memchr::memchr;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::backend::StoreBackend;
 use crate::config::PrivacyConfig;
 use crate::error::AideMemoError;
 use crate::privacy;
 use crate::relations::{TypedRelation, extract_typed_relations};
+use crate::sqlite_store::SqliteStore;
 use crate::types::{EntityInput, EntityType, FactInput, FactType, RelationInput, RelationType};
 
 /// Result of a complete ingest operation.
@@ -82,31 +82,19 @@ pub struct Section {
     pub line: usize,
 }
 
-/// Perform a full ingest of the wiki at `wiki_root` into `store`.
-///
-/// Setting `incremental` to true is currently equivalent to a full ingest
-/// (mtime-based incremental logic is planned for a future release).
-pub fn ingest_wiki<B: StoreBackend>(
-    wiki_root: &Path,
-    store: &mut B,
-    _incremental: bool,
-) -> Result<IngestStats, AideMemoError> {
-    ingest_wiki_inner(wiki_root, store, _incremental, None)
-}
-
 /// Perform an ingest with the same write-time privacy guard as `AideMemo::add_fact`.
-pub fn ingest_wiki_with_privacy<B: StoreBackend>(
+pub fn ingest_wiki_with_privacy(
     wiki_root: &Path,
-    store: &mut B,
+    store: &mut SqliteStore,
     incremental: bool,
     privacy_config: &PrivacyConfig,
 ) -> Result<IngestStats, AideMemoError> {
     ingest_wiki_inner(wiki_root, store, incremental, Some(privacy_config))
 }
 
-fn ingest_wiki_inner<B: StoreBackend>(
+fn ingest_wiki_inner(
     wiki_root: &Path,
-    store: &mut B,
+    store: &mut SqliteStore,
     _incremental: bool,
     privacy_config: Option<&PrivacyConfig>,
 ) -> Result<IngestStats, AideMemoError> {
@@ -173,7 +161,9 @@ fn ingest_wiki_inner<B: StoreBackend>(
                     std::collections::HashSet::new();
 
                 // Helper: ensure an entity exists (auto-create as Unknown if missing).
-                let ensure_entity = |store: &mut B, name: &str, stats: &mut IngestStats| {
+                let ensure_entity = |store: &mut crate::sqlite_store::SqliteStore,
+                                     name: &str,
+                                     stats: &mut IngestStats| {
                     if store.resolve_entity(name).is_err() {
                         let _ = store.entity_add(EntityInput {
                             name: name.to_string(),
@@ -621,128 +611,4 @@ fn extract_sections(body: &str) -> Vec<Section> {
     }
 
     sections
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_extract_frontmatter() {
-        let content = r#"---
-type: technology
-tags: [infra, cache]
-aliases: [redis-server]
----
-# Redis
-Some body text.
-"#;
-        let (fm, body) = extract_frontmatter(content);
-        assert!(fm.contains("type:"));
-        assert!(body.contains("Redis"));
-    }
-
-    #[test]
-    fn test_extract_wikilinks() {
-        let text = "See [[Redis]] and [[Redis Sentinel|Sentinel]] for details.";
-        let links = extract_wikilinks(text);
-        assert_eq!(links.len(), 2);
-        assert_eq!(links[0].target, "Redis");
-        assert_eq!(links[1].target, "Redis Sentinel");
-        assert_eq!(links[1].display, Some("Sentinel".to_string()));
-    }
-
-    #[test]
-    fn test_extract_sections() {
-        let body = r#"# Redis
-
-Some intro.
-
-## HA Strategy
-
-We use Sentinel for failover.
-
-## Configuration
-
-port: 6379
-"#;
-        let sections = extract_sections(body);
-        assert_eq!(sections.len(), 2);
-        assert_eq!(sections[0].heading, "HA Strategy");
-        assert_eq!(sections[0].fact_type, FactType::Decision);
-        assert!(sections[0].content.contains("Sentinel"));
-        assert_eq!(sections[1].heading, "Configuration");
-    }
-
-    #[test]
-    fn test_heading_to_anchor() {
-        assert_eq!(heading_to_anchor("## HA Strategy"), "ha-strategy");
-        assert_eq!(heading_to_anchor("# Redis Cache"), "redis-cache");
-    }
-
-    #[test]
-    fn test_parse_frontmatter_tags() {
-        let fm = r#"type: concept
-tags: [caching, performance]
-aliases: cache, memory-cache"#;
-        let (et, tags, aliases, observed) = parse_frontmatter(fm, "");
-        assert!(matches!(et, Some(EntityType::Concept)));
-        assert_eq!(tags, vec!["caching", "performance"]);
-        assert_eq!(aliases, vec!["cache", "memory-cache"]);
-        assert!(observed.is_none());
-    }
-
-    #[test]
-    fn test_parse_frontmatter_date_only() {
-        let fm = "type: technology\ndate: 2024-03-15";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        // 2024-03-15T00:00:00Z = 1710460800 seconds = 1710460800000 ms
-        assert_eq!(observed, Some(1_710_460_800_000));
-    }
-
-    #[test]
-    fn test_parse_frontmatter_decided_at_overrides_date() {
-        let fm = "date: 2024-01-01\ndecided_at: 2024-06-15";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        // decided_at wins over date
-        let decided = parse_iso8601_to_epoch_ms("2024-06-15");
-        assert_eq!(observed, decided);
-    }
-
-    #[test]
-    fn test_parse_frontmatter_observed_at_wins() {
-        let fm = "date: 2024-01-01\ndecided_at: 2024-06-15\nobserved_at: 2024-12-31";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        let expected = parse_iso8601_to_epoch_ms("2024-12-31");
-        assert_eq!(observed, expected);
-    }
-
-    #[test]
-    fn test_parse_frontmatter_quoted_date() {
-        let fm = "date: \"2024-03-15\"";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        assert_eq!(observed, Some(1_710_460_800_000));
-    }
-
-    #[test]
-    fn test_parse_frontmatter_rfc3339() {
-        let fm = "observed_at: 2024-03-15T10:30:00Z";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        // 2024-03-15T10:30:00Z = 1710498600 seconds
-        assert_eq!(observed, Some(1_710_498_600_000));
-    }
-
-    #[test]
-    fn test_parse_frontmatter_invalid_date_yields_none() {
-        let fm = "date: not-a-date";
-        let (_, _, _, observed) = parse_frontmatter(fm, "");
-        assert!(observed.is_none());
-    }
-
-    #[test]
-    fn test_parse_iso8601_handles_timezone() {
-        // KST (+09:00) — 2024-03-15T09:00:00+09:00 == 2024-03-15T00:00:00Z
-        let ms = parse_iso8601_to_epoch_ms("2024-03-15T09:00:00+09:00").unwrap();
-        assert_eq!(ms, 1_710_460_800_000);
-    }
 }

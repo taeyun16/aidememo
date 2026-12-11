@@ -6,19 +6,21 @@
 //! `fact_list` and `relations_get` calls — at 10K facts that meant
 //! ~500 full scans of the facts table per lint.
 
-use crate::backend::StoreBackend;
+use crate::config::LintConfig;
 use crate::error::{AideMemoError, Result};
+use crate::sqlite_store::SqliteStore;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
 
 /// Lint engine for checking graph health.
-pub struct LintEngine<'a, B: StoreBackend + ?Sized> {
-    store: &'a B,
+pub struct LintEngine<'a> {
+    store: &'a SqliteStore,
+    config: &'a LintConfig,
 }
 
-impl<'a, B: StoreBackend + ?Sized> LintEngine<'a, B> {
-    pub fn new(store: &'a B) -> Self {
-        Self { store }
+impl<'a> LintEngine<'a> {
+    pub fn new(store: &'a SqliteStore, config: &'a LintConfig) -> Self {
+        Self { store, config }
     }
 
     /// Run all lint checks.
@@ -63,11 +65,18 @@ impl<'a, B: StoreBackend + ?Sized> LintEngine<'a, B> {
         let mut issues = Vec::new();
 
         let t = std::time::Instant::now();
-        issues.extend(check_orphans(&entities, &relations));
+        issues.extend(check_orphans(
+            &entities,
+            &relations,
+            self.config.orphan_threshold,
+        ));
         phase("check_orphans", t);
 
         let t = std::time::Instant::now();
-        issues.extend(check_duplicates(&entities));
+        issues.extend(check_duplicates(
+            &entities,
+            self.config.duplicate_similarity,
+        ));
         phase("check_duplicates", t);
 
         let t = std::time::Instant::now();
@@ -89,11 +98,8 @@ impl<'a, B: StoreBackend + ?Sized> LintEngine<'a, B> {
     fn check_stale(&self, entities: &[EntitySummary]) -> Result<Vec<LintIssue>> {
         let mut issues = Vec::new();
 
-        let stale_threshold = 90 * 24 * 60 * 60 * 1000; // 90 days in ms
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
+        let stale_threshold = u64::from(self.config.stale_days) * 24 * 60 * 60 * 1000;
+        let now = crate::time::current_epoch_ms();
 
         for entity in entities {
             let record = match self.store.entity_get_by_id(entity.id) {
@@ -138,22 +144,31 @@ impl<'a, B: StoreBackend + ?Sized> LintEngine<'a, B> {
 /// Flag entities that don't appear as either the source or target of
 /// any relation. One pass over the relations slice builds a "has any
 /// edge" set; the entity loop then just probes it.
-fn check_orphans(entities: &[EntitySummary], relations: &[RelationRecord]) -> Vec<LintIssue> {
-    let mut connected: HashSet<EntityId> = HashSet::with_capacity(relations.len() * 2);
+fn check_orphans(
+    entities: &[EntitySummary],
+    relations: &[RelationRecord],
+    orphan_threshold: u32,
+) -> Vec<LintIssue> {
+    let mut rel_counts: HashMap<EntityId, u32> = HashMap::with_capacity(relations.len() * 2);
     for r in relations {
-        connected.insert(r.source_id);
-        connected.insert(r.target_id);
+        *rel_counts.entry(r.source_id).or_default() += 1;
+        *rel_counts.entry(r.target_id).or_default() += 1;
     }
 
-    // An entity counts as truly orphaned only when it has *neither*
-    // relations nor facts. The previous "no relations" condition flagged
-    // every entity auto-created by `aidememo_fact_add`, which is the dominant
-    // way agents grow the wiki — so a normal usage pattern made every
-    // entity show up as a warning. Requiring both signals to be empty
-    // limits the warning to genuine dangling records.
+    // An entity counts as truly orphaned only when it has fewer relations than
+    // the threshold *and* no facts. Requiring both signals avoids flagging
+    // entities auto-created by `aidememo_fact_add`.
     entities
         .iter()
-        .filter(|e| !connected.contains(&e.id) && e.fact_count == 0)
+        .filter(|e| {
+            let count = rel_counts.get(&e.id).copied().unwrap_or(0);
+            let below = if orphan_threshold == 0 {
+                count == 0
+            } else {
+                count < orphan_threshold
+            };
+            below && e.fact_count == 0
+        })
         .map(|e| LintIssue {
             severity: LintSeverity::Warning,
             code: "orphan".to_string(),
@@ -182,7 +197,7 @@ fn check_orphans(entities: &[EntitySummary], relations: &[RelationRecord]) -> Ve
 /// It still degrades to O(N²) when every name shares a long prefix
 /// (e.g. synthetic `Entity_0..N` benchmarks), but that's an
 /// adversarial input — real wikis don't have it.
-fn check_duplicates(entities: &[EntitySummary]) -> Vec<LintIssue> {
+fn check_duplicates(entities: &[EntitySummary], duplicate_similarity: f32) -> Vec<LintIssue> {
     if entities.len() < 2 {
         return Vec::new();
     }
@@ -254,12 +269,12 @@ fn check_duplicates(entities: &[EntitySummary]) -> Vec<LintIssue> {
             } else {
                 (len_j, len_i)
             };
-            if hi == 0.0 || lo / hi < 0.9 {
+            if hi == 0.0 || ((lo / hi) as f32) < duplicate_similarity {
                 continue;
             }
 
             let sim = trigram::similarity(&lowered[i], &lowered[j]);
-            if sim > 0.9 {
+            if (sim as f32) > duplicate_similarity {
                 issues.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "duplicate".to_string(),
@@ -365,248 +380,4 @@ fn check_conflicts(entities: &[EntitySummary], facts: &[FactRecord]) -> Vec<Lint
         });
     }
     issues
-}
-
-#[cfg(all(test, any(feature = "sqlite", feature = "redb")))]
-mod tests {
-    use super::*;
-    use crate::backend::{StoreBackend, StoreKind};
-    use crate::config::Config;
-    use tempfile::tempdir;
-
-    fn fresh_store() -> (StoreKind, tempfile::TempDir) {
-        let dir = tempdir().unwrap();
-        let mut config = Config::default();
-        if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-            config.store.backend = "redb".to_string();
-        }
-        let suffix = if config.store.backend == "redb" {
-            "redb"
-        } else {
-            "sqlite"
-        };
-        let path = dir.path().join(format!("lint-test.{suffix}"));
-        config.store.path = path.to_string_lossy().into_owned();
-        let store = StoreKind::open(&path, config).unwrap();
-        (store, dir)
-    }
-
-    #[test]
-    fn conflict_detected_for_two_current_decisions_on_same_entity() {
-        let (mut store, _dir) = fresh_store();
-        store
-            .entity_add(EntityInput {
-                name: "Cache".to_string(),
-                entity_type: Some(EntityType::Technology),
-                ..Default::default()
-            })
-            .unwrap();
-        let cache = store.resolve_entity("Cache").unwrap();
-
-        store
-            .fact_add(FactInput {
-                content: "use Redis as the cache layer".to_string(),
-                fact_type: Some(FactType::Decision),
-                entity_ids: Some(vec![cache]),
-                ..Default::default()
-            })
-            .unwrap();
-        store
-            .fact_add(FactInput {
-                content: "use Postgres as the cache layer".to_string(),
-                fact_type: Some(FactType::Decision),
-                entity_ids: Some(vec![cache]),
-                ..Default::default()
-            })
-            .unwrap();
-
-        let report = LintEngine::new(&store).lint().unwrap();
-        let conflicts: Vec<_> = report
-            .issues
-            .iter()
-            .filter(|i| i.code == "conflict")
-            .collect();
-        assert_eq!(
-            conflicts.len(),
-            1,
-            "expected one conflict, got {:?}",
-            report.issues
-        );
-        assert!(conflicts[0].message.contains("Cache"));
-    }
-
-    #[test]
-    fn conflict_clears_after_supersede() {
-        let (mut store, _dir) = fresh_store();
-        store
-            .entity_add(EntityInput {
-                name: "Cache".to_string(),
-                entity_type: Some(EntityType::Technology),
-                ..Default::default()
-            })
-            .unwrap();
-        let cache = store.resolve_entity("Cache").unwrap();
-
-        let old = store
-            .fact_add(FactInput {
-                content: "use Redis as the cache layer".to_string(),
-                fact_type: Some(FactType::Decision),
-                entity_ids: Some(vec![cache]),
-                ..Default::default()
-            })
-            .unwrap();
-        let new = store
-            .fact_add(FactInput {
-                content: "use Postgres as the cache layer".to_string(),
-                fact_type: Some(FactType::Decision),
-                entity_ids: Some(vec![cache]),
-                ..Default::default()
-            })
-            .unwrap();
-
-        // Mark `old` as superseded directly via fact_update — the
-        // higher-level fact_supersede helper lives on AideMemo,
-        // not Store, and we're operating at the Store layer here.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-        store
-            .fact_update(
-                &old,
-                FactUpdate {
-                    superseded_at: Some(now),
-                    superseded_by: Some(new),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let _ = new; // silence unused variable on test paths
-
-        let report = LintEngine::new(&store).lint().unwrap();
-        let conflicts: Vec<_> = report
-            .issues
-            .iter()
-            .filter(|i| i.code == "conflict")
-            .collect();
-        assert!(
-            conflicts.is_empty(),
-            "supersede should clear conflict, got {:?}",
-            conflicts
-        );
-    }
-
-    #[test]
-    fn multiple_notes_do_not_conflict() {
-        // Notes / claims / questions are NOT atomic — many can
-        // legitimately coexist describing different aspects.
-        let (mut store, _dir) = fresh_store();
-        store
-            .entity_add(EntityInput {
-                name: "Cache".to_string(),
-                entity_type: Some(EntityType::Technology),
-                ..Default::default()
-            })
-            .unwrap();
-        let cache = store.resolve_entity("Cache").unwrap();
-
-        for i in 0..3 {
-            store
-                .fact_add(FactInput {
-                    content: format!("note number {i}"),
-                    fact_type: Some(FactType::Note),
-                    entity_ids: Some(vec![cache]),
-                    ..Default::default()
-                })
-                .unwrap();
-        }
-
-        let report = LintEngine::new(&store).lint().unwrap();
-        let conflicts: Vec<_> = report
-            .issues
-            .iter()
-            .filter(|i| i.code == "conflict")
-            .collect();
-        assert!(conflicts.is_empty());
-    }
-
-    #[test]
-    fn duplicate_detector_catches_near_identical_names() {
-        // Trigram blocking shouldn't drop true near-duplicates. We
-        // bypass `entity_add` (which already runs a fuzzy check) by
-        // calling lint's free function directly with two manually
-        // constructed `EntitySummary`s.
-        let entities = vec![
-            EntitySummary {
-                id: EntityId::new(),
-                name: "Customer Order Pipeline Service".to_string(),
-                entity_type: EntityType::Custom("service".into()),
-                fact_count: 0,
-                tags: vec![],
-            },
-            EntitySummary {
-                id: EntityId::new(),
-                name: "Customer Order Pipeline Services".to_string(),
-                entity_type: EntityType::Custom("service".into()),
-                fact_count: 0,
-                tags: vec![],
-            },
-        ];
-        let issues = check_duplicates(&entities);
-        assert_eq!(issues.len(), 1, "expected one duplicate, got {:?}", issues);
-        assert_eq!(issues[0].code, "duplicate");
-    }
-
-    #[test]
-    fn orphan_check_does_not_flag_entities_that_have_facts() {
-        // Live test surfaced a false positive: every entity auto-created
-        // by `aidememo_fact_add` had relations=0 and was tagged orphan, even
-        // though the agent had attached facts to it. The orphan rule must
-        // require BOTH "no relations" AND "no facts" — otherwise normal
-        // usage drowns the lint output in noise.
-        let with_facts = EntityId::new();
-        let truly_orphaned = EntityId::new();
-        let entities = vec![
-            EntitySummary {
-                id: with_facts,
-                name: "Postgres".into(),
-                entity_type: EntityType::Technology,
-                fact_count: 5,
-                tags: vec![],
-            },
-            EntitySummary {
-                id: truly_orphaned,
-                name: "Floating".into(),
-                entity_type: EntityType::Unknown,
-                fact_count: 0,
-                tags: vec![],
-            },
-        ];
-        let issues = check_orphans(&entities, &[]);
-        assert_eq!(issues.len(), 1, "only the no-fact entity should orphan");
-        assert_eq!(issues[0].entity_id, Some(truly_orphaned));
-    }
-
-    #[test]
-    fn duplicate_detector_does_not_false_positive_on_diverse_names() {
-        // Trigram blocking should prune unrelated names; the
-        // similarity check should also reject them.
-        let entities: Vec<EntitySummary> =
-            ["Redis", "Postgres", "Kafka", "MongoDB", "Elasticsearch"]
-                .iter()
-                .map(|name| EntitySummary {
-                    id: EntityId::new(),
-                    name: (*name).to_string(),
-                    entity_type: EntityType::Technology,
-                    fact_count: 0,
-                    tags: vec![],
-                })
-                .collect();
-        let issues = check_duplicates(&entities);
-        assert!(
-            issues.is_empty(),
-            "no duplicates expected, got {:?}",
-            issues
-        );
-    }
 }

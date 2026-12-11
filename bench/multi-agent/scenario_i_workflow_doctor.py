@@ -33,6 +33,7 @@ WG = os.environ.get("AIDEMEMO_BIN", str(REPO / "target" / "debug" / "aidememo"))
 BASE = Path(os.environ.get("AIDEMEMO_E2E_BASE", str(Path(tempfile.gettempdir()) / "aidememo-e2e-i")))
 AGENT_SDK_SRC = REPO / "packages" / "aidememo-agent-sdk" / "src"
 STORE = str(BASE / "workflow-doctor.sqlite")
+os.environ.setdefault("AIDEMEMO_REX_DISABLE", "1")
 
 
 @dataclass

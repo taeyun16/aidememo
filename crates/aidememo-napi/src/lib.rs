@@ -5,7 +5,7 @@
 //! recompiling the bindings every time a field is added.
 
 use aidememo_core::{
-    AideMemo, AideMemoError, Config, EntityId, EntityInput, EntityType, FactId, FactInput,
+    AideMemo, AideMemoError, Config, EntityInput, EntityType, ErrorCategory, FactId, FactInput,
     FactListOpts, FactType, ListOpts, QueryOpts, RelationInput, RelationType, SearchOpts,
     TraverseDirection, TraverseOpts, WorkflowStartOpts,
 };
@@ -29,20 +29,8 @@ fn invalid_arg<E: std::fmt::Display>(e: E) -> Error {
 
 fn map_err(e: AideMemoError) -> Error {
     let reason = format!("[{}] {e}", e.code());
-    let status = match e {
-        AideMemoError::EntityNotFound { .. }
-        | AideMemoError::EntityIdNotFound(_)
-        | AideMemoError::FactNotFound(_)
-        | AideMemoError::RelationNotFound { .. }
-        | AideMemoError::PathNotFound { .. }
-        | AideMemoError::InvalidInput(_)
-        | AideMemoError::EntityAlreadyExists { .. }
-        | AideMemoError::ConfigKeyNotFound(_)
-        | AideMemoError::FrontmatterParse { .. }
-        | AideMemoError::WikilinkParse { .. }
-        | AideMemoError::CycleDetected { .. }
-        | AideMemoError::SchemaVersionMismatch { .. }
-        | AideMemoError::UnsupportedSchemaVersion(_) => Status::InvalidArg,
+    let status = match e.category() {
+        ErrorCategory::NotFound | ErrorCategory::InvalidInput => Status::InvalidArg,
         _ => Status::GenericFailure,
     };
     Error::new(status, reason)
@@ -65,53 +53,49 @@ fn parse_entity_type(value: &str) -> Option<EntityType> {
     }
 }
 
-fn parse_fact_type(value: &str) -> Option<FactType> {
-    Some(FactType::parse(value))
-}
-
-fn parse_direction(value: Option<String>) -> TraverseDirection {
-    match value.as_deref().map(|s| s.to_lowercase()).as_deref() {
-        Some("forward") => TraverseDirection::Forward,
-        Some("reverse") => TraverseDirection::Reverse,
-        _ => TraverseDirection::Both,
-    }
-}
-
-fn parse_entity_id(s: &str) -> napi::Result<EntityId> {
-    EntityId::parse(s).ok_or_else(|| invalid_arg(format!("invalid entity id: {s}")))
-}
-
 fn parse_fact_id(s: &str) -> napi::Result<FactId> {
     FactId::parse(s).ok_or_else(|| invalid_arg(format!("invalid fact id: {s}")))
 }
 
-fn attach_session_entity(
-    wiki: &AideMemo,
-    entity_ids: &mut Vec<EntityId>,
-    session_id: Option<String>,
-    source_id: Option<&str>,
-) -> napi::Result<()> {
-    let Some(session_id) = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(());
-    };
-    let session_entity_id = wiki
-        .entity_get_scoped(session_id, source_id)
-        .map_err(map_err)?
-        .id;
-    if !entity_ids.contains(&session_entity_id) {
-        entity_ids.push(session_entity_id);
+fn reject_s3_uri(uri: &str, op: &str) -> napi::Result<()> {
+    if aidememo_core::backup::is_s3_uri(uri) {
+        return Err(invalid_arg(format!(
+            "S3 {op} requires the aidememo CLI built with `--features s3`"
+        )));
     }
     Ok(())
+}
+
+fn build_fact_input(
+    wiki: &AideMemo,
+    content: String,
+    args: FactAddArgs,
+) -> napi::Result<FactInput> {
+    let entity_ids = wiki
+        .resolve_fact_entities(
+            args.entity_ids.as_deref(),
+            args.session_id.as_deref(),
+            args.source_id.as_deref(),
+        )
+        .map_err(map_err)?;
+    Ok(FactInput {
+        content,
+        fact_type: args.fact_type.as_deref().map(FactType::parse),
+        entity_ids,
+        tags: args.tags,
+        source: args.source,
+        source_id: args.source_id,
+        actor_id: args.actor_id,
+        source_confidence: args.confidence.map(|v| v as f32),
+        observed_at: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Optional argument bags (so JS callers can pass {} or omit fields)
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 #[napi(object)]
 pub struct SearchArgs {
     pub limit: Option<u32>,
@@ -122,6 +106,7 @@ pub struct SearchArgs {
     pub bm25_only: Option<bool>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct QueryArgs {
     pub limit: Option<u32>,
@@ -136,6 +121,7 @@ pub struct QueryArgs {
     pub source_id: Option<String>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct WorkflowStartArgs {
     pub body: Option<String>,
@@ -149,6 +135,7 @@ pub struct WorkflowStartArgs {
     pub bm25_only: Option<bool>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct TraverseArgs {
     pub depth: Option<u32>,
@@ -156,6 +143,7 @@ pub struct TraverseArgs {
     pub source_id: Option<String>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct EntityAddArgs {
     pub entity_type: Option<String>,
@@ -164,6 +152,7 @@ pub struct EntityAddArgs {
     pub source_page: Option<String>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct EntityListArgs {
     pub limit: Option<u32>,
@@ -172,6 +161,7 @@ pub struct EntityListArgs {
     pub source_id: Option<String>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct FactAddArgs {
     pub entity_ids: Option<Vec<String>>,
@@ -198,6 +188,7 @@ pub struct FactAddManyItem {
     pub confidence: Option<f64>,
 }
 
+#[derive(Default)]
 #[napi(object)]
 pub struct FactListArgs {
     pub entity: Option<String>,
@@ -210,8 +201,7 @@ pub struct FactListArgs {
 
 #[napi(object)]
 pub struct StoreOpenArgs {
-    /// Storage backend selector: "sqlite" or "libsqlite" in default builds;
-    /// "redb" requires the Cargo `redb` feature.
+    /// Storage backend selector: `"sqlite"` (default) or `"libsqlite"`.
     pub backend: Option<String>,
     pub durability: Option<String>,
 }
@@ -268,14 +258,7 @@ impl AideMemoStore {
 
     #[napi]
     pub fn search(&self, query: String, args: Option<SearchArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(SearchArgs {
-            limit: None,
-            min_confidence: None,
-            current_only: None,
-            source_id: None,
-            as_of: None,
-            bm25_only: None,
-        });
+        let args = args.unwrap_or_default();
         let opts = SearchOpts {
             limit: args.limit.map(|v| v as usize),
             min_confidence: args.min_confidence.map(|v| v as f32),
@@ -291,15 +274,7 @@ impl AideMemoStore {
 
     #[napi]
     pub fn query(&self, topic: String, args: Option<QueryArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(QueryArgs {
-            limit: None,
-            depth: None,
-            recent_limit: None,
-            current_only: None,
-            mode: None,
-            bm25_only: None,
-            source_id: None,
-        });
+        let args = args.unwrap_or_default();
         let opts = QueryOpts {
             search_limit: args.limit.unwrap_or(10) as usize,
             depth: args.depth.unwrap_or(2),
@@ -324,17 +299,7 @@ impl AideMemoStore {
         title: String,
         args: Option<WorkflowStartArgs>,
     ) -> napi::Result<String> {
-        let args = args.unwrap_or(WorkflowStartArgs {
-            body: None,
-            source: None,
-            source_id: None,
-            actor_id: None,
-            parent_session_id: None,
-            limit: None,
-            depth: None,
-            recent_limit: None,
-            bm25_only: None,
-        });
+        let args = args.unwrap_or_default();
         let result = self
             .wiki
             .workflow_start(
@@ -359,15 +324,11 @@ impl AideMemoStore {
 
     #[napi]
     pub fn traverse(&self, entity: String, args: Option<TraverseArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(TraverseArgs {
-            depth: None,
-            direction: None,
-            source_id: None,
-        });
+        let args = args.unwrap_or_default();
         let opts = TraverseOpts {
             depth: args.depth.unwrap_or(2),
             relation_types: None,
-            direction: parse_direction(args.direction),
+            direction: TraverseDirection::parse(args.direction.as_deref()),
         };
         let result = self
             .wiki
@@ -394,12 +355,7 @@ impl AideMemoStore {
 
     #[napi]
     pub fn entity_add(&self, name: String, args: Option<EntityAddArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(EntityAddArgs {
-            entity_type: None,
-            tags: None,
-            aliases: None,
-            source_page: None,
-        });
+        let args = args.unwrap_or_default();
         let input = EntityInput {
             name,
             entity_type: args.entity_type.as_deref().and_then(parse_entity_type),
@@ -422,12 +378,7 @@ impl AideMemoStore {
 
     #[napi]
     pub fn entity_list(&self, args: Option<EntityListArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(EntityListArgs {
-            limit: None,
-            entity_type: None,
-            min_facts: None,
-            source_id: None,
-        });
+        let args = args.unwrap_or_default();
         let opts = ListOpts {
             entity_type: args.entity_type.as_deref().and_then(parse_entity_type),
             min_facts: args.min_facts,
@@ -463,78 +414,34 @@ impl AideMemoStore {
 
     #[napi]
     pub fn fact_add(&self, content: String, args: Option<FactAddArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(FactAddArgs {
-            entity_ids: None,
-            fact_type: None,
-            tags: None,
-            source: None,
-            source_id: None,
-            actor_id: None,
-            session_id: None,
-            confidence: None,
-        });
-        let mut ids = match args.entity_ids {
-            Some(ids) => ids
-                .iter()
-                .map(|s| parse_entity_id(s))
-                .collect::<napi::Result<Vec<_>>>()?,
-            None => Vec::new(),
-        };
-        attach_session_entity(
-            &self.wiki,
-            &mut ids,
-            args.session_id,
-            args.source_id.as_deref(),
-        )?;
-        let entity_ids = if ids.is_empty() { None } else { Some(ids) };
-        let input = FactInput {
-            content,
-            fact_type: args.fact_type.as_deref().and_then(parse_fact_type),
-            entity_ids,
-            tags: args.tags,
-            source: args.source,
-            source_id: args.source_id,
-            actor_id: args.actor_id,
-            source_confidence: args.confidence.map(|v| v as f32),
-            observed_at: None,
-        };
+        let input = build_fact_input(&self.wiki, content, args.unwrap_or_default())?;
         let id = self.wiki.fact_add(input).map_err(map_err)?;
         Ok(id.to_string())
     }
 
-    /// Insert many facts in one backend transaction when supported. Returns the
-    /// new fact ULIDs in input order. All-or-nothing — if any item
-    /// fails to validate, no facts land.
+    /// Insert many facts in one transaction. Returns the new fact ULIDs in
+    /// input order. All-or-nothing — if any item fails to validate, no facts land.
     #[napi]
     pub fn fact_add_many(&self, items: Vec<FactAddManyItem>) -> napi::Result<Vec<String>> {
-        let mut inputs = Vec::with_capacity(items.len());
-        for item in items {
-            let mut ids = match item.entity_ids {
-                Some(ids) => ids
-                    .iter()
-                    .map(|s| parse_entity_id(s))
-                    .collect::<napi::Result<Vec<_>>>()?,
-                None => Vec::new(),
-            };
-            attach_session_entity(
-                &self.wiki,
-                &mut ids,
-                item.session_id,
-                item.source_id.as_deref(),
-            )?;
-            let entity_ids = if ids.is_empty() { None } else { Some(ids) };
-            inputs.push(FactInput {
-                content: item.content,
-                fact_type: item.fact_type.as_deref().and_then(parse_fact_type),
-                entity_ids,
-                tags: item.tags,
-                source: item.source,
-                source_id: item.source_id,
-                actor_id: item.actor_id,
-                source_confidence: item.confidence.map(|v| v as f32),
-                observed_at: None,
-            });
-        }
+        let inputs = items
+            .into_iter()
+            .map(|item| {
+                build_fact_input(
+                    &self.wiki,
+                    item.content,
+                    FactAddArgs {
+                        entity_ids: item.entity_ids,
+                        fact_type: item.fact_type,
+                        tags: item.tags,
+                        source: item.source,
+                        source_id: item.source_id,
+                        actor_id: item.actor_id,
+                        session_id: item.session_id,
+                        confidence: item.confidence,
+                    },
+                )
+            })
+            .collect::<napi::Result<Vec<_>>>()?;
         let ids = self.wiki.fact_add_many(inputs).map_err(map_err)?;
         Ok(ids.iter().map(|id| id.to_string()).collect())
     }
@@ -578,14 +485,7 @@ impl AideMemoStore {
 
     #[napi]
     pub fn fact_list(&self, args: Option<FactListArgs>) -> napi::Result<String> {
-        let args = args.unwrap_or(FactListArgs {
-            entity: None,
-            fact_type: None,
-            min_confidence: None,
-            source_id: None,
-            limit: None,
-            current_only: None,
-        });
+        let args = args.unwrap_or_default();
         let entity_id = match args.entity {
             Some(name) => Some(
                 self.wiki
@@ -596,7 +496,7 @@ impl AideMemoStore {
             None => None,
         };
         let opts = FactListOpts {
-            fact_type: args.fact_type.as_deref().and_then(parse_fact_type),
+            fact_type: args.fact_type.as_deref().map(FactType::parse),
             entity_id,
             min_confidence: args.min_confidence.map(|v| v as f32),
             source_id: args.source_id,
@@ -664,7 +564,7 @@ impl AideMemoStore {
         direction: Option<String>,
         source_id: Option<String>,
     ) -> napi::Result<String> {
-        let dir = parse_direction(direction);
+        let dir = TraverseDirection::parse(direction.as_deref());
         let relations = self
             .wiki
             .relations_get_scoped(&entity, dir, source_id.as_deref())
@@ -707,14 +607,9 @@ impl AideMemoStore {
         args: Option<BranchPushArgs>,
     ) -> napi::Result<String> {
         let base = args.and_then(|args| args.base);
-        if aidememo_core::backup::is_s3_uri(&destination)
-            || base
-                .as_deref()
-                .is_some_and(aidememo_core::backup::is_s3_uri)
-        {
-            return Err(invalid_arg(
-                "S3 branch push requires the aidememo CLI built with `--features s3`",
-            ));
+        reject_s3_uri(&destination, "branch push")?;
+        if let Some(base_uri) = base.as_deref() {
+            reject_s3_uri(base_uri, "branch push")?;
         }
         let base_manifest = match base.as_deref() {
             Some(path) => Some(
@@ -741,11 +636,7 @@ impl AideMemoStore {
         source: String,
         args: Option<BranchMergeArgs>,
     ) -> napi::Result<String> {
-        if aidememo_core::backup::is_s3_uri(&source) {
-            return Err(invalid_arg(
-                "S3 branch merge requires the aidememo CLI built with `--features s3`",
-            ));
-        }
+        reject_s3_uri(&source, "branch merge")?;
         let branch = args.and_then(|args| args.branch);
         let report = aidememo_core::branch::merge_local_branches_for_wiki(
             &self.wiki,
@@ -766,7 +657,7 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-#[cfg(all(test, any(feature = "sqlite", feature = "redb")))]
+#[cfg(test)]
 mod backend_binding_tests {
     use super::*;
 
@@ -788,17 +679,12 @@ mod backend_binding_tests {
         let header = std::fs::read(path).expect("read backend file");
         match backend {
             "sqlite" | "libsqlite" => assert_eq!(&header[..16], b"SQLite format 3\0"),
-            "redb" => assert_ne!(&header[..16], b"SQLite format 3\0"),
             other => panic!("unsupported backend in test: {other}"),
         }
     }
 
     fn expected_default_backend() -> &'static str {
-        if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-            "redb"
-        } else {
-            "sqlite"
-        }
+        "sqlite"
     }
 
     fn assert_constructor_args_open_backend(
@@ -810,7 +696,7 @@ mod backend_binding_tests {
         let path = temp_store_path(name, suffix);
         let store =
             AideMemoStore::new(path.to_string_lossy().into_owned(), args).expect("open backend");
-        assert_eq!(store.wiki.config().store.backend, expected_backend);
+        assert_eq!(store.wiki.store_backend(), expected_backend);
 
         let entity_id = store
             .wiki
@@ -868,22 +754,30 @@ mod backend_binding_tests {
         );
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn constructor_opens_sqlite_backend() {
         assert_constructor_opens_backend("sqlite-open", "sqlite", "sqlite");
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn constructor_opens_libsqlite_alias() {
         assert_constructor_opens_backend("libsqlite-open", "libsqlite", "libsqlite");
     }
 
-    #[cfg(feature = "redb")]
     #[test]
-    fn constructor_opens_redb_backend() {
-        assert_constructor_opens_backend("redb-open", "redb", "redb");
+    fn constructor_rejects_redb_backend() {
+        let path = temp_store_path("redb-reject", "sqlite");
+        let err = match AideMemoStore::new(
+            path.to_string_lossy().into_owned(),
+            Some(StoreOpenArgs {
+                backend: Some("redb".to_string()),
+                durability: None,
+            }),
+        ) {
+            Ok(_) => panic!("redb backend should be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, Status::InvalidArg);
     }
 
     #[test]

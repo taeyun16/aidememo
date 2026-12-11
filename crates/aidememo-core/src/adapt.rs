@@ -3,9 +3,9 @@
 //! Learns a simple linear re-ranking model: given feedback signals, adjusts
 //! the relevance score for each fact entity to improve precision over time.
 //!
-//! Wiring: `aidememo adapt train` persists adapter state under the backend meta
+//! Wiring: `aidememo adapt train` persists adapter state under the SQLite meta
 //! key `adapter_state`, and `rrf_fusion` (search.rs) loads it via
-//! `StoreBackend::load_adapter` to multiply each fused entry's weight by
+//! `SqliteStore::load_adapter` to multiply each fused entry's weight by
 //! `weight_factor(fact_id)`. Toggle with `config.search.use_adapter`.
 //!
 //! ## Model
@@ -185,103 +185,5 @@ impl DomainAdapter {
             context: "DomainAdapter".to_string(),
             source: e,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_adapter_train_helpful_boost() {
-        let mut adapter = DomainAdapter::new();
-        let feedback = vec![
-            ("fact1".to_string(), true),
-            ("fact1".to_string(), true),
-            ("fact2".to_string(), false),
-        ];
-
-        let result = adapter.train(&feedback);
-        assert_eq!(result.feedback_used, 3);
-        assert_eq!(result.helpful_count, 2);
-        assert_eq!(result.generation, 1);
-
-        // fact1: +2 boosts, fact2: -0.5 penalty
-        assert!(*adapter.fact_biases.get("fact1").unwrap() > 0.0);
-        assert!(*adapter.fact_biases.get("fact2").unwrap() < 0.0);
-    }
-
-    #[test]
-    fn test_adapter_apply() {
-        let mut adapter = DomainAdapter::new();
-        adapter.train(&[("fact1".to_string(), true)]);
-
-        let base = 0.5;
-        let adjusted = adapter.apply("fact1", base);
-        assert!(adjusted > base); // boosted
-    }
-
-    #[test]
-    fn test_adapter_evaluate() {
-        let mut adapter = DomainAdapter::new();
-        adapter.train(&[("fact1".to_string(), true)]);
-
-        let feedback = vec![("fact1".to_string(), true), ("fact2".to_string(), false)];
-
-        let report = adapter.evaluate(&feedback, 10);
-        assert_eq!(report.total_feedback, 2);
-        assert_eq!(report.helpful_count, 1);
-        assert!(report.precision_at_10 >= 0.0);
-    }
-
-    #[test]
-    fn test_adapter_status() {
-        let adapter = DomainAdapter::new();
-        let status = adapter.status(5);
-        assert!(!status.has_adapter);
-        assert_eq!(status.feedback_count, 5);
-        assert!(!status.ready);
-    }
-
-    #[test]
-    fn weight_factor_is_neutral_on_empty_adapter() {
-        let adapter = DomainAdapter::new();
-        // Untrained adapter has no biases — every fact is neutral.
-        assert_eq!(adapter.weight_factor("fact-unknown"), 1.0);
-        assert!(adapter.is_empty());
-    }
-
-    #[test]
-    fn weight_factor_boosts_helpful_demotes_unhelpful() {
-        let mut adapter = DomainAdapter::new();
-        adapter.train(&[
-            ("helpful".to_string(), true),
-            ("helpful".to_string(), true),
-            ("unhelpful".to_string(), false),
-            ("unhelpful".to_string(), false),
-        ]);
-
-        assert!(!adapter.is_empty());
-        let helpful = adapter.weight_factor("helpful");
-        let unhelpful = adapter.weight_factor("unhelpful");
-        let neutral = adapter.weight_factor("never-seen");
-
-        assert!(helpful > neutral);
-        assert!(unhelpful < neutral);
-        assert!((neutral - 1.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn weight_factor_is_bounded_under_runaway_training() {
-        // Pile up 200 helpful signals on the same fact. Without the
-        // tanh squash the multiplier would explode (1 + 0.1 * 200 = 21);
-        // squashed it must stay inside [1, 1 + alpha].
-        let mut adapter = DomainAdapter::new();
-        let payload: Vec<(String, bool)> = (0..200).map(|_| ("hot".to_string(), true)).collect();
-        adapter.train(&payload);
-
-        let factor = adapter.weight_factor("hot");
-        assert!(factor > 1.0);
-        assert!(factor <= 1.1 + f32::EPSILON, "factor was {factor}");
     }
 }

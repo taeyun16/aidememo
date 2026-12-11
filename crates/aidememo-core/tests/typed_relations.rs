@@ -16,15 +16,8 @@ fn fixtures_root() -> PathBuf {
 
 fn open_temp_wiki() -> (tempfile::TempDir, AideMemo) {
     let dir = tempdir().unwrap();
-    let mut config = Config::default();
-    if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-        config.store.backend = "redb".to_string();
-    }
-    let store_path = dir.path().join(if config.store.backend == "redb" {
-        "test.redb"
-    } else {
-        "test.sqlite"
-    });
+    let config = Config::default();
+    let store_path = dir.path().join("test.sqlite");
     let wiki = AideMemo::open(&store_path, config).unwrap();
     (dir, wiki)
 }

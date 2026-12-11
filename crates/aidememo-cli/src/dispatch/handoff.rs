@@ -1,0 +1,909 @@
+//! Handlers for `aidememo handoff ...` subcommands.
+
+use aidememo_core::{AideMemo, AideMemoError, Config};
+use std::path::Path;
+use std::process::exit;
+
+use super::runtime::{clean_value, env_value, resolve_cli_source_id, to_json, with_wiki};
+use crate::cmd::mcp_tools::workflow::{
+    AgentHandoffRequest, execute_agent_handoff, handoff_assignment_packet,
+};
+use crate::cmd::{self, HandoffSub};
+use crate::parse_duration_to_ms;
+
+pub(super) fn handle_handoff(
+    store_path: &Path,
+    config: Config,
+    sub: HandoffSub,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    match sub {
+        HandoffSub::Send { .. } => send_handoff(store_path, config, sub, json),
+        HandoffSub::Run {
+            next,
+            installation,
+            workspace,
+            kanban_task,
+            timeout_seconds,
+            heartbeat_interval_seconds,
+            via,
+            rex_split,
+            rex_host,
+            rex_session,
+            rex_tab,
+            primary_url,
+            token_file,
+            apply_patch,
+            installation_alias,
+            handoff_id,
+        } => {
+            let (installation, handoff_id) = resolve_run_target(
+                installation.as_deref(),
+                installation_alias.as_deref(),
+                handoff_id.as_deref(),
+            )?;
+            run_handoff_worker(cmd::worker_lane::WorkerLaneRequest {
+                store_path: store_path.to_path_buf(),
+                config,
+                installation,
+                handoff_id,
+                next,
+                workspace,
+                kanban_task,
+                timeout_seconds,
+                heartbeat_interval_seconds,
+                via,
+                rex_host,
+                rex_split,
+                rex_session,
+                rex_tab,
+                primary_url,
+                token_file,
+                apply_patch,
+            })
+        }
+        sub => {
+            if let Some(output) = try_remote_handoff_action(&config, &sub, json) {
+                return output;
+            }
+            with_wiki(store_path, config, |wiki| {
+                dispatch_handoff_store(&wiki, sub, json)
+            })
+        }
+    }
+}
+
+fn try_remote_handoff_action(
+    config: &Config,
+    sub: &HandoffSub,
+    json: bool,
+) -> Option<Result<String, AideMemoError>> {
+    let primary_url = cmd::rex::active_primary_endpoint(config)?;
+    let explicit_source = |s: &Option<String>| {
+        clean_value(s.as_deref())
+            .or_else(|| env_value("AIDEMEMO_SOURCE_ID"))
+            .filter(|v| !(v == "*" || v.eq_ignore_ascii_case("global")))
+    };
+    let args = match sub {
+        HandoffSub::Inbox {
+            actor_id,
+            source_id,
+            include_completed,
+            limit,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "reading the inbox") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut val = serde_json::json!({
+                "action": "list",
+                "actor_id": actor,
+                "include_completed": *include_completed,
+                "limit": limit.unwrap_or(20),
+            });
+            if let Some(src) = explicit_source(source_id) {
+                val["source_id"] = serde_json::Value::String(src);
+            }
+            val
+        }
+        HandoffSub::Outbox {
+            actor_id,
+            source_id,
+            include_completed,
+            pending_only,
+            limit,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "reading the outbox") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut val = serde_json::json!({
+                "action": "outbox",
+                "actor_id": actor,
+                "include_completed": *include_completed || !*pending_only,
+                "limit": limit.unwrap_or(20),
+            });
+            if let Some(src) = explicit_source(source_id) {
+                val["source_id"] = serde_json::Value::String(src);
+            }
+            val
+        }
+        HandoffSub::Board {
+            actor_id,
+            source_id,
+            stale_after,
+            include_completed,
+            limit,
+        } => {
+            let mut val = serde_json::json!({
+                "action": "board",
+                "stale_after": stale_after,
+                "include_completed": *include_completed,
+                "limit": limit.unwrap_or(50),
+            });
+            if let Some(a) = cmd::handoff::actor_id(actor_id.as_deref()) {
+                val["actor_id"] = serde_json::Value::String(a);
+            }
+            if let Some(src) = explicit_source(source_id) {
+                val["source_id"] = serde_json::Value::String(src);
+            }
+            val
+        }
+        HandoffSub::Show { handoff_id } => {
+            serde_json::json!({ "action": "show", "handoff_id": handoff_id })
+        }
+        HandoffSub::Heartbeat {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "sending a heartbeat") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            serde_json::json!({ "action": "heartbeat", "handoff_id": handoff_id, "actor_id": actor })
+        }
+        HandoffSub::Status {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "reading handoff status") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            serde_json::json!({ "action": "status", "handoff_id": handoff_id, "actor_id": actor })
+        }
+        HandoffSub::Accept {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "accepting a handoff") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            serde_json::json!({ "action": "accept", "handoff_id": handoff_id, "actor_id": actor })
+        }
+        HandoffSub::Complete {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "completing a handoff") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            serde_json::json!({ "action": "complete", "handoff_id": handoff_id, "actor_id": actor })
+        }
+        HandoffSub::Return {
+            actor_id,
+            outcome,
+            result_fact_id,
+            handoff_id,
+        } => {
+            let actor = match require_actor(actor_id.as_deref(), "returning a handoff") {
+                Ok(a) => a,
+                Err(e) => return Some(Err(e)),
+            };
+            serde_json::json!({
+                "action": "return",
+                "handoff_id": handoff_id,
+                "actor_id": actor,
+                "outcome": outcome,
+                "result_fact_id": result_fact_id,
+            })
+        }
+        HandoffSub::Send { .. } | HandoffSub::Run { .. } => return None,
+    };
+    let _ = json;
+    match crate::call_daemon_tool(&primary_url, "aidememo_handoff_inbox", args) {
+        Ok(out) => Some(Ok(out)),
+        Err(err) => {
+            tracing::warn!(primary = %primary_url, error = %err, "Primary handoff proxy failed; falling back to local store");
+            None
+        }
+    }
+}
+
+fn dispatch_handoff_store(
+    wiki: &AideMemo,
+    sub: HandoffSub,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let resolve_list_source = |explicit: Option<String>| -> Option<String> {
+        if let Some(val) = clean_value(explicit.as_deref()) {
+            return (!(val == "*" || val.eq_ignore_ascii_case("global"))).then_some(val);
+        }
+        env_value("AIDEMEMO_SOURCE_ID")
+            .filter(|val| !(val == "*" || val.eq_ignore_ascii_case("global")))
+    };
+    match sub {
+        HandoffSub::Inbox {
+            actor_id,
+            source_id,
+            include_completed,
+            limit,
+        } => handoff_list(
+            wiki,
+            actor_id,
+            resolve_list_source(source_id),
+            include_completed,
+            limit,
+            false,
+            json,
+        ),
+        HandoffSub::Outbox {
+            actor_id,
+            source_id,
+            include_completed,
+            pending_only,
+            limit,
+        } => handoff_list(
+            wiki,
+            actor_id,
+            resolve_list_source(source_id),
+            include_completed || !pending_only,
+            limit,
+            true,
+            json,
+        ),
+        HandoffSub::Board {
+            actor_id,
+            source_id,
+            stale_after,
+            include_completed,
+            limit,
+        } => handoff_board(
+            wiki,
+            actor_id,
+            resolve_list_source(source_id),
+            &stale_after,
+            include_completed,
+            limit,
+            json,
+        ),
+        HandoffSub::Show { .. }
+        | HandoffSub::Heartbeat { .. }
+        | HandoffSub::Status { .. }
+        | HandoffSub::Accept { .. }
+        | HandoffSub::Complete { .. }
+        | HandoffSub::Return { .. } => dispatch_handoff_id_action(wiki, sub, json),
+        HandoffSub::Send { .. } | HandoffSub::Run { .. } => {
+            unreachable!("send/run handled before opening the store")
+        }
+    }
+}
+
+fn dispatch_handoff_id_action(
+    wiki: &AideMemo,
+    sub: HandoffSub,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    match sub {
+        HandoffSub::Show { handoff_id } => {
+            let record = cmd::handoff::get(wiki, &handoff_id)?;
+            if json {
+                return to_json(&record, "handoff show (json)");
+            }
+            Ok(format_handoff_summary(&record))
+        }
+        HandoffSub::Heartbeat {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor_id = require_actor(actor_id.as_deref(), "sending a heartbeat")?;
+            let record = cmd::handoff::heartbeat(wiki, &handoff_id, &actor_id)?;
+            if json {
+                return to_json(&record, "handoff heartbeat (json)");
+            }
+            Ok(format!(
+                "Heartbeat {} count={} at={}",
+                record.handoff_id,
+                record.heartbeat_count,
+                record.last_heartbeat_at.unwrap_or_default()
+            ))
+        }
+        HandoffSub::Status {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor_id = require_actor(actor_id.as_deref(), "reading handoff status")?;
+            let record = cmd::handoff::status(wiki, &handoff_id, &actor_id)?;
+            if json {
+                return to_json(&record, "handoff status (json)");
+            }
+            Ok(format_handoff_summary(&record))
+        }
+        HandoffSub::Accept {
+            actor_id,
+            handoff_id,
+        } => handoff_accept(wiki, actor_id, &handoff_id, json),
+        HandoffSub::Complete {
+            actor_id,
+            handoff_id,
+        } => {
+            let actor_id = require_actor(actor_id.as_deref(), "completing a handoff")?;
+            let record = cmd::handoff::transition(
+                wiki,
+                &handoff_id,
+                &actor_id,
+                cmd::handoff::HandoffTransition::Complete,
+            )?;
+            if json {
+                return to_json(&record, "handoff complete (json)");
+            }
+            Ok(format!(
+                "Completed handoff {} for session {} as {}",
+                record.handoff_id, record.session_id, actor_id
+            ))
+        }
+        HandoffSub::Return {
+            actor_id,
+            outcome,
+            result_fact_id,
+            handoff_id,
+        } => handoff_return(wiki, actor_id, &outcome, &result_fact_id, &handoff_id, json),
+        _ => unreachable!(),
+    }
+}
+
+fn handoff_accept(
+    wiki: &AideMemo,
+    actor_id: Option<String>,
+    handoff_id: &str,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let actor_id = require_actor(actor_id.as_deref(), "accepting a handoff")?;
+    let record = cmd::handoff::transition(
+        wiki,
+        handoff_id,
+        &actor_id,
+        cmd::handoff::HandoffTransition::Accept,
+    )?;
+    let (payload, body, resume) = handoff_assignment_packet(wiki, &record)?;
+    if json {
+        return to_json(&payload, "handoff accept (json)");
+    }
+    Ok(format!(
+        "# Accepted assignment `{}`\n\n{}\nResume: {}",
+        record.handoff_id, body, resume
+    ))
+}
+
+fn handoff_return(
+    wiki: &AideMemo,
+    actor_id: Option<String>,
+    outcome: &str,
+    result_fact_id: &str,
+    handoff_id: &str,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let actor_id = require_actor(actor_id.as_deref(), "returning a handoff")?;
+    let r = cmd::handoff::return_result(wiki, handoff_id, &actor_id, result_fact_id, outcome)?;
+    if json {
+        return to_json(&r, "handoff return (json)");
+    }
+    Ok(format!(
+        "Returned handoff {} outcome={} status={} result={}",
+        r.handoff_id,
+        r.outcome.as_deref().unwrap_or("-"),
+        r.status.as_str(),
+        r.result_fact_id.as_deref().unwrap_or("-")
+    ))
+}
+
+fn require_actor(explicit: Option<&str>, action: &str) -> Result<String, AideMemoError> {
+    cmd::handoff::actor_id(explicit).ok_or_else(|| {
+        AideMemoError::InvalidInput(format!(
+            "pass --actor-id or set AIDEMEMO_ACTOR_ID before {action}"
+        ))
+    })
+}
+
+fn handoff_list(
+    wiki: &AideMemo,
+    actor_id: Option<String>,
+    source_id: Option<String>,
+    include_completed: bool,
+    limit: Option<usize>,
+    is_outbox: bool,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let ctx = if is_outbox {
+        "reading the outbox"
+    } else {
+        "reading the inbox"
+    };
+    let actor_id = require_actor(actor_id.as_deref(), ctx)?;
+    let limit = limit.unwrap_or(20);
+    let records = if is_outbox {
+        cmd::handoff::outbox(
+            wiki,
+            &actor_id,
+            source_id.as_deref(),
+            include_completed,
+            limit,
+        )?
+    } else {
+        cmd::handoff::inbox(
+            wiki,
+            &actor_id,
+            source_id.as_deref(),
+            include_completed,
+            limit,
+        )?
+    };
+    if json {
+        let label = if is_outbox {
+            "handoff outbox (json)"
+        } else {
+            "handoff inbox (json)"
+        };
+        return to_json(
+            &serde_json::json!({"actor_id": actor_id, "source_id": source_id, "assignments": records}),
+            label,
+        );
+    }
+    if records.is_empty() {
+        return Ok(if is_outbox {
+            format!("(no sent handoff assignments for {actor_id})")
+        } else {
+            format!("(no handoff assignments for {actor_id})")
+        });
+    }
+    let mut out = if is_outbox {
+        format!(
+            "{} sent handoff assignment(s) for {}:\n",
+            records.len(),
+            actor_id
+        )
+    } else {
+        format!(
+            "{} handoff assignment(s) for {}:\n",
+            records.len(),
+            actor_id
+        )
+    };
+    for r in records {
+        if is_outbox {
+            out.push_str(&format!(
+                "  {} [{}] session={} to={} outcome={} result={}\n",
+                r.handoff_id,
+                r.status.as_str(),
+                r.session_id,
+                r.to_actor,
+                r.outcome.as_deref().unwrap_or("-"),
+                r.result_fact_id.as_deref().unwrap_or("-")
+            ));
+        } else {
+            out.push_str(&format!(
+                "  {} [{}] session={} from={} focus={}\n",
+                r.handoff_id,
+                r.status.as_str(),
+                r.session_id,
+                r.from_actor,
+                r.focus.as_deref().unwrap_or("-")
+            ));
+        }
+    }
+    Ok(out.trim_end().to_string())
+}
+
+fn handoff_board(
+    wiki: &AideMemo,
+    actor_id: Option<String>,
+    source_id: Option<String>,
+    stale_after: &str,
+    include_completed: bool,
+    limit: Option<usize>,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let report = cmd::handoff::board(
+        wiki,
+        actor_id.as_deref(),
+        source_id.as_deref(),
+        parse_duration_to_ms(stale_after)?,
+        include_completed,
+        limit.unwrap_or(50),
+    )?;
+    if json {
+        return to_json(&report, "handoff board (json)");
+    }
+    if report.assignments.is_empty() {
+        return Ok("(no handoff assignments)".into());
+    }
+    let mut out = format!(
+        "Handoff board: ready={} in_progress={} attention={} returned={}\n",
+        report.lanes.ready, report.lanes.in_progress, report.lanes.attention, report.lanes.returned
+    );
+    for item in report.assignments {
+        out.push_str(&format!(
+            "  {} [{}] {} -> {} next={} owner={}\n",
+            item.assignment.handoff_id,
+            item.lane,
+            item.assignment.from_actor,
+            item.assignment.to_actor,
+            item.next_action,
+            item.lifecycle_owner
+        ));
+    }
+    Ok(out.trim_end().to_string())
+}
+
+fn format_handoff_summary(r: &cmd::handoff::HandoffAssignment) -> String {
+    format!(
+        "Handoff {} [{}] {} -> {} session={} outcome={} result={}",
+        r.handoff_id,
+        r.status.as_str(),
+        r.from_actor,
+        r.to_actor,
+        r.session_id,
+        r.outcome.as_deref().unwrap_or("-"),
+        r.result_fact_id.as_deref().unwrap_or("-")
+    )
+}
+
+fn resolve_run_target(
+    installation: Option<&str>,
+    installation_alias: Option<&str>,
+    handoff_id: Option<&str>,
+) -> Result<(String, Option<String>), AideMemoError> {
+    match (installation, installation_alias, handoff_id) {
+        (Some(inst), None, id) => Ok((inst.to_string(), id.map(str::to_string))),
+        // Preserve `--installation ALIAS HANDOFF_ID`: first positional parses as alias slot.
+        (Some(inst), Some(legacy_id), None) => Ok((inst.to_string(), Some(legacy_id.to_string()))),
+        (None, Some(inst), id) => Ok((inst.to_string(), id.map(str::to_string))),
+        (None, None, _) => Err(AideMemoError::InvalidInput(
+            "pass an agent alias, e.g. `aidememo handoff run codex-two`".into(),
+        )),
+        (Some(_), Some(_), Some(_)) => Err(AideMemoError::InvalidInput(
+            "do not combine --installation with the positional agent alias".into(),
+        )),
+    }
+}
+
+struct SendDispatchArgs<'a> {
+    config: &'a Config,
+    installation: &'a str,
+    to_agent: &'a str,
+    from_actor: &'a str,
+    session: Option<&'a str>,
+    source_id: Option<&'a str>,
+    focus: Option<&'a str>,
+    done_when: Option<&'a str>,
+    kanban_task: Option<&'a str>,
+    kanban_board: Option<&'a str>,
+    rex_host: Option<&'a str>,
+    rex_session: Option<&'a str>,
+    rex_tab: Option<&'a str>,
+    workspace_hint: Option<&'a str>,
+    git_base_commit: Option<&'a str>,
+    git_patch: Option<&'a str>,
+}
+
+fn dispatch_send_via_primary(
+    args: &SendDispatchArgs<'_>,
+) -> Option<cmd::handoff::HandoffAssignment> {
+    let primary_url = cmd::rex::active_primary_endpoint(args.config)?;
+    let mut mcp_args = serde_json::json!({
+        "dispatch": true,
+        "from_actor": args.from_actor,
+        "to_actor": args.installation.trim(),
+        "to_agent": args.to_agent,
+        "with_patch": false,
+    });
+    for (key, val) in [
+        ("session", args.session),
+        ("source_id", args.source_id),
+        ("focus", args.focus),
+        ("done_when", args.done_when),
+        ("kanban_task", args.kanban_task),
+        ("kanban_board", args.kanban_board),
+        ("rex_host", args.rex_host),
+        ("rex_session", args.rex_session),
+        ("rex_tab", args.rex_tab),
+        ("workspace", args.workspace_hint),
+        ("git_base_commit", args.git_base_commit),
+        ("git_patch", args.git_patch),
+    ] {
+        if let Some(v) = val {
+            mcp_args[key] = serde_json::Value::String(v.to_string());
+        }
+    }
+    let raw = crate::call_daemon_tool(&primary_url, "aidememo_handoff", mcp_args).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let hid = parsed.get("handoff_id").and_then(|v| v.as_str())?;
+    let show_raw = crate::call_daemon_tool(
+        &primary_url,
+        "aidememo_handoff_inbox",
+        serde_json::json!({ "action": "show", "handoff_id": hid }),
+    )
+    .ok()?;
+    let show_val: serde_json::Value = serde_json::from_str(&show_raw).ok()?;
+    serde_json::from_value(show_val.get("assignment").cloned().unwrap_or_default()).ok()
+}
+
+fn resolve_send_host(raw: Option<&str>) -> Result<Option<String>, AideMemoError> {
+    match raw {
+        Some(h) if h.eq_ignore_ascii_case("auto") => {
+            let sel = cmd::rex::select_best_rex_host(true)?;
+            Ok((!sel.is_local).then_some(sel.host))
+        }
+        Some(h) if h.eq_ignore_ascii_case("local") => Ok(None),
+        other => Ok(other.map(str::to_string)),
+    }
+}
+
+fn send_handoff(
+    store_path: &Path,
+    config: Config,
+    sub: HandoffSub,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    let HandoffSub::Send {
+        from_actor,
+        source_id,
+        focus,
+        done_when,
+        kanban_task,
+        kanban_board,
+        rex_wake,
+        rex_block,
+        rex_host,
+        rex_session,
+        rex_tab,
+        rex_spawn,
+        workspace,
+        with_patch,
+        installation,
+        session,
+    } = sub
+    else {
+        unreachable!()
+    };
+    let profile = config
+        .installations
+        .get(&installation)
+        .cloned()
+        .ok_or_else(|| {
+            AideMemoError::InvalidInput(format!(
+                "agent {:?} is not connected; add it with `aidememo agent add {} --type codex`",
+                installation, installation
+            ))
+        })?;
+    let from_actor = cmd::handoff::actor_id(from_actor.as_deref()).ok_or_else(|| {
+        AideMemoError::InvalidInput(
+            "set AIDEMEMO_ACTOR_ID or pass --from with the sending account alias".into(),
+        )
+    })?;
+    let rex_fallback = cmd::rex::resolve_rex_session_fallback(store_path);
+    let session_override = session.or_else(|| {
+        env_value("AIDEMEMO_SESSION_ID")
+            .or_else(|| rex_fallback.as_ref().map(|b| b.aidememo_session_id.clone()))
+    });
+    let explicit_or_env =
+        clean_value(source_id.as_deref()).or_else(|| env_value("AIDEMEMO_SOURCE_ID"));
+    let resolved_source_id = if explicit_or_env
+        .as_deref()
+        .is_some_and(|v| v == "*" || v.eq_ignore_ascii_case("global"))
+    {
+        None
+    } else {
+        explicit_or_env
+            .or_else(|| profile.source_id.clone())
+            .or_else(|| resolve_cli_source_id(None, true, store_path, &config))
+            .or_else(|| rex_fallback.and_then(|b| b.source_id))
+    };
+
+    let raw_host = clean_value(rex_host.as_deref()).or_else(|| profile.rex_host.clone());
+    let resolved_host = resolve_send_host(raw_host.as_deref())?;
+    let resolved_rex_session =
+        clean_value(rex_session.as_deref()).or_else(|| profile.rex_session.clone());
+    let resolved_rex_tab = clean_value(rex_tab.as_deref()).or_else(|| profile.rex_tab.clone());
+    let workspace_hint = workspace
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| profile.workspace.clone());
+    let (git_base_commit, git_patch) = if with_patch {
+        let patch_ws = workspace
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+        let (base, patch) = cmd::worker_lane::capture_git_patch(&patch_ws)?;
+        (Some(base), patch)
+    } else {
+        (None, None)
+    };
+    let up_task = clean_value(kanban_task.as_deref()).or_else(|| env_value("HERMES_KANBAN_TASK"));
+    let up_board =
+        clean_value(kanban_board.as_deref()).or_else(|| env_value("HERMES_KANBAN_BOARD"));
+
+    let remote_assignment = dispatch_send_via_primary(&SendDispatchArgs {
+        config: &config,
+        installation: &installation,
+        to_agent: &profile.agent,
+        from_actor: &from_actor,
+        session: session_override.as_deref(),
+        source_id: resolved_source_id.as_deref(),
+        focus: focus.as_deref(),
+        done_when: done_when.as_deref(),
+        kanban_task: up_task.as_deref(),
+        kanban_board: up_board.as_deref(),
+        rex_host: resolved_host.as_deref(),
+        rex_session: resolved_rex_session.as_deref(),
+        rex_tab: resolved_rex_tab.as_deref(),
+        workspace_hint: workspace_hint.as_deref(),
+        git_base_commit: git_base_commit.as_deref(),
+        git_patch: git_patch.as_deref(),
+    });
+
+    let assignment = if let Some(remote) = remote_assignment {
+        remote
+    } else {
+        let wiki = AideMemo::open(store_path, config.clone())?;
+        let outcome = execute_agent_handoff(
+            &wiki,
+            AgentHandoffRequest {
+                session: session_override,
+                limit: 40,
+                include_superseded: false,
+                source_id: resolved_source_id,
+                from_actor: Some(from_actor),
+                to_actor: Some(installation.trim().to_string()),
+                from_agent: None,
+                from_profile: None,
+                to_agent: Some(profile.agent),
+                to_profile: None,
+                focus,
+                done_when,
+                upstream_task_id: up_task,
+                upstream_board_id: up_board,
+                dispatch: true,
+                target_host: resolved_host.clone(),
+                target_rex_session: resolved_rex_session.clone(),
+                target_rex_tab: resolved_rex_tab.clone(),
+                workspace_hint: workspace_hint.clone(),
+                git_base_commit,
+                git_patch,
+                missing_from_actor_msg: "set AIDEMEMO_ACTOR_ID or pass --from with the sending account alias",
+                missing_to_actor_msg: "target agent alias required",
+            },
+        )?;
+        outcome
+            .assignment
+            .expect("dispatch=true always produces assignment")
+    };
+    let wake_report = maybe_wake_rex(
+        rex_wake,
+        rex_block.as_deref(),
+        profile.rex_block.as_deref(),
+        resolved_host.as_deref(),
+        resolved_rex_session.as_deref(),
+        resolved_rex_tab.as_deref(),
+        &assignment,
+    )?;
+    if let Some(spawn_mode) = clean_value(rex_spawn.as_deref()) {
+        cmd::worker_lane::run_worker_lane(cmd::worker_lane::WorkerLaneRequest {
+            store_path: store_path.to_path_buf(),
+            config,
+            installation: installation.clone(),
+            handoff_id: Some(assignment.handoff_id.clone()),
+            next: false,
+            workspace: workspace_hint.map(std::path::PathBuf::from),
+            kanban_task: assignment.upstream_task_id.clone(),
+            via: Some(spawn_mode),
+            rex_host: resolved_host,
+            rex_session: resolved_rex_session,
+            rex_tab: resolved_rex_tab,
+            apply_patch: with_patch,
+            ..Default::default()
+        })?;
+    }
+    render_send_handoff(&assignment, wake_report.as_ref(), &installation, json)
+}
+
+fn maybe_wake_rex(
+    rex_wake: bool,
+    rex_block: Option<&str>,
+    profile_block: Option<&str>,
+    target_host: Option<&str>,
+    target_session: Option<&str>,
+    target_tab: Option<&str>,
+    assignment: &cmd::handoff::HandoffAssignment,
+) -> Result<Option<cmd::rex::WakeReport>, AideMemoError> {
+    if !rex_wake {
+        return Ok(None);
+    }
+    let explicit_block = clean_value(rex_block).or_else(|| profile_block.map(str::to_string));
+    let target_block = cmd::rex::resolve_rex_target_block(
+        target_host,
+        target_session,
+        target_tab,
+        explicit_block.as_deref(),
+    )
+    .map_err(|_| {
+        AideMemoError::InvalidInput(
+            "--rex-wake requires --rex-block, --rex-tab, --rex-session, or rex_block on the target agent".into(),
+        )
+    })?;
+    let focus_text = assignment
+        .focus
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("accept and execute the assigned handoff");
+    let msg = format!(
+        "Accept AideMemo handoff {} (session {}): {focus_text}",
+        assignment.handoff_id, assignment.session_id
+    );
+    Ok(Some(cmd::rex::wake_handoff(
+        &target_block,
+        target_host,
+        &msg,
+    )?))
+}
+
+fn render_send_handoff(
+    a: &cmd::handoff::HandoffAssignment,
+    wake: Option<&cmd::rex::WakeReport>,
+    installation: &str,
+    json: bool,
+) -> Result<String, AideMemoError> {
+    if json {
+        let mut value = serde_json::to_value(a).map_err(|source| AideMemoError::Serialize {
+            context: "handoff send (json)".into(),
+            source,
+        })?;
+        if let Some(wake) = wake
+            && let Some(obj) = value.as_object_mut()
+        {
+            obj.insert(
+                "rex_wake".into(),
+                serde_json::to_value(wake).unwrap_or(serde_json::Value::Null),
+            );
+        }
+        return to_json(&value, "handoff send (json)");
+    }
+    let mut out = format!(
+        "Sent handoff {} to {} [{}]\nSession: {}\nRun: aidememo handoff run {}\nShow: aidememo handoff show {}",
+        a.handoff_id,
+        a.to_actor,
+        a.status.as_str(),
+        a.session_id,
+        installation,
+        a.handoff_id,
+    );
+    if let Some(w) = wake {
+        out.push_str(&format!("\nWake: {} ({})", w.block_id, w.message));
+    }
+    Ok(out)
+}
+
+fn run_handoff_worker(
+    request: cmd::worker_lane::WorkerLaneRequest,
+) -> Result<String, AideMemoError> {
+    let outcome = cmd::worker_lane::run_worker_lane(request)?;
+    if outcome.exit_code != 0 {
+        if !outcome.output.is_empty() {
+            println!("{}", outcome.output);
+        }
+        exit(outcome.exit_code);
+    }
+    Ok(outcome.output)
+}

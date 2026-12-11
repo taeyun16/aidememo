@@ -1,0 +1,1244 @@
+[
+  {
+    "name": "aidememo_search",
+    "description": "Search facts in the wiki using BM25 + semantic vectors. Returns ranked results. Defaults to current-only (excludes superseded facts) and follows the store's `search.auto_hybrid` policy: probe BM25 first, then promote to semantic only when lexical evidence is weak or the query is CJK and the semantic path is ready. Pass `bm25_only:true` to force pure BM25 for deterministic demos/hooks. Pass `auto_hybrid:false` with `bm25_only:false` to force the older always-hybrid path for one call. For graph context (related entities + recent facts) prefer `aidememo_query` instead - it wraps this tool plus traversal in one call.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search query"
+        },
+        "limit": {
+          "type": "number",
+          "default": 10
+        },
+        "bm25_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip embedding model — pure BM25. Use when agent hot-path latency matters more than semantic recall."
+        },
+        "auto_hybrid": {
+          "type": "boolean",
+          "default": true,
+          "description": "Probe BM25 first and promote to semantic search only when the lexical probe is weak or the query is CJK and the semantic path is ready. Defaults to the store config. Set false with bm25_only=false to force always-hybrid search. Ignored when bm25_only=true."
+        },
+        "current_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude superseded facts. Pass false to search the historical timeline."
+        },
+        "since": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "description": "Lower bound on observed_at. Accepts ISO date (2026-01-15), RFC3339, epoch ms, or duration DSL (30d / 12h / 4w / 1y, interpreted as now - window)."
+        },
+        "until": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "description": "Upper bound on observed_at. Same parsing as `since`."
+        },
+        "as_of": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "description": "Replay the wiki at a given timestamp — only facts that were valid (not yet superseded) at this point appear. ISO date, RFC3339, or epoch ms (no relative duration)."
+        },
+        "entity": {
+          "type": "string",
+          "description": "Restrict to facts attached to this entity (name or alias)."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict to facts from this source namespace / tenant / upstream id. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "min_confidence": {
+          "type": "number",
+          "description": "Filter facts with source_confidence below this threshold."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional. Pin a session_id (e.g. group several queries under one logical session). If omitted, a fresh ULID is minted and returned alongside the results — feed it back into aidememo_feedback to record helpful/not-helpful signal that trains the ranking adapter."
+        },
+        "include_archive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also search the cold-tier archive (`<store>.cold.sqlite` for SQLite) and merge any matches in to fill remaining slots up to `limit`. Off by default — most callers want only live facts. Use when an `audit / what-did-I-once-say-about-X` shape needs to reach archived content."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "full",
+            "compact",
+            "text"
+          ],
+          "default": "full",
+          "description": "full = JSON results array. compact = JSON with each content truncated to preview_chars. text = markdown bullet list (~4× smaller, no JSON envelope, drops session_id from rendered output but the agent still gets it via the underlying record). Use text for prompt injection, full when piping to a downstream parser, compact for budget-sensitive JSON."
+        },
+        "preview_chars": {
+          "type": "number",
+          "default": 200,
+          "description": "Per-hit content cap when format ∈ {compact, text}. Agent drills in via aidememo_fact_get for full content."
+        },
+        "max_chars": {
+          "type": "number",
+          "description": "Hard cap on serialized result size. Drops trailing hits until under budget; always keeps top match. Use to bound agent turn cost."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_feedback",
+    "description": "Record helpful / not-helpful feedback on a fact returned by a recent aidememo_search call. Pass the session_id from that search response. Feedback feeds into the domain adapter (`aidememo adapt train`) which, when applied (`config.search.use_adapter=true`, default), nudges future ranking toward facts the agent confirmed were useful.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "session_id from the aidememo_search response"
+        },
+        "fact_id": {
+          "type": "string",
+          "description": "ULID of the fact in question"
+        },
+        "helpful": {
+          "type": "boolean",
+          "description": "true = the fact answered the query; false = it did not"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace. The fact must belong to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "session_id",
+        "fact_id",
+        "helpful"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_session_start",
+    "description": "One-call session warmup. Returns the four things an agent typically needs at the top of a new conversation — pinned-tier facts, recent activity (last 7d default), top entities by fact_count, and open lint issues with action hints — in one envelope so the agent doesn't chain four reads. Each section has its own limit knob to keep the response bounded.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pinned_limit": {
+          "type": "number",
+          "default": 20
+        },
+        "recent_limit": {
+          "type": "number",
+          "default": 10
+        },
+        "recent_days": {
+          "type": "number",
+          "default": 7,
+          "description": "Lookback window for the 'recent' section."
+        },
+        "top_entities_limit": {
+          "type": "number",
+          "default": 10
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict pinned, personalisation, recent, and top entities to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_pinned_context",
+    "description": "Return the agent's 'always loaded' tier — every fact tagged `pinned=true` (and not superseded), sorted by recent access. Inspired by Letta's core / archival memory split: an agent calls this once at session start to seed working context with the handful of facts it should know without searching. Pin / unpin via aidememo_fact_pin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number",
+          "default": 20,
+          "description": "Cap on the returned set so the warmup envelope stays bounded."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict pinned facts to this source before applying the limit. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_fact_pin",
+    "description": "Pin or unpin a fact in the always-loaded tier (see aidememo_pinned_context). Pass `pinned: true` to add or `pinned: false` to remove. Use sparingly — pinned facts compete with the agent's working-memory budget; reserve for long-lived rules and headline decisions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Fact ULID"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "true = pin, false = unpin"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace. The fact must belong to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "id",
+        "pinned"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_extract",
+    "description": "Conversation → fact extractor. Pass a chat transcript / paragraph as `text`; returns ranked candidate facts above `min_confidence`. Default extractor is heuristic (sentence split + entity-substring + fact-type keyword cues — fully offline). Pass `llm: true` to dispatch to the LLM provider configured by `extract.provider` (e.g. `gpt-4o-mini` via OpenAI) for higher-quality extraction; the call falls back to heuristic with a warning if the provider is unset or the request fails. By default returns previews so the agent can edit / approve before committing — pass `apply: true` to persist every surviving candidate via `fact_add` (each runs the dedup-hint and entity-name-alternatives checks).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Raw text to extract from. Dialog markers (`> `, `Speaker:`) are auto-stripped from each sentence."
+        },
+        "max_candidates": {
+          "type": "number",
+          "default": 20,
+          "description": "Cap on candidates returned, scored highest first."
+        },
+        "min_confidence": {
+          "type": "number",
+          "default": 0.5,
+          "description": "Drop candidates below this threshold. 0.0 returns everything; 0.7 keeps only high-signal hits."
+        },
+        "llm": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use the LLM extractor (extract.provider). Falls back to heuristic on failure."
+        },
+        "apply": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, persist every surviving candidate via fact_add (each runs the standard dedup + typo guards) and return the ULIDs alongside."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Source namespace assigned to facts when apply=true. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_path",
+    "description": "Find the shortest path between two entities (BFS over typed relations). Returns {from, to, path: [hops]}. For breadth-first exploration of one neighborhood, use aidememo_traverse instead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Source entity name/alias"
+        },
+        "to": {
+          "type": "string",
+          "description": "Target entity name/alias"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict the path to entities visible in this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_list",
+    "description": "List facts with optional entity filter. Defaults to current_only=true. Use aidememo_recent for time-windowed listing or aidememo_search when you have a query string.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "Filter by entity name/alias"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Filter by source namespace / tenant / upstream id. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "limit": {
+          "type": "number",
+          "default": 20
+        },
+        "offset": {
+          "type": "number",
+          "default": 0,
+          "description": "Skip the first N facts. Combined with `limit`, paginate through the full result. Response includes `next_offset` (null when the page is the last)."
+        },
+        "current_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude superseded facts. Pass false to include historical timeline."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_entity_get",
+    "description": "Get a single entity by name (or alias). On miss, returns suggestions in the error so you can correct the name. Returns the JSON record on success.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Only return the entity when it has facts in this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_get",
+    "description": "Get a single fact by ULID. Returns the JSON record.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Fact ULID"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Only return the fact when it belongs to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_entity_list",
+    "description": "List entities in AideMemo with fact counts. To fetch one entity's record use aidememo_entity_get; to find related entities by graph use aidememo_traverse.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number",
+          "default": 20
+        },
+        "offset": {
+          "type": "number",
+          "default": 0,
+          "description": "Skip the first N entities. Combined with `limit`, paginate through the full set. Response includes `next_offset`."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict entities and fact counts to this source before pagination. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "type": {
+          "type": "string",
+          "description": "Filter by entity type. Built-in: technology, concept, comparison, query, person, team, unknown. Any other string is a Custom type (e.g. service, rfc, incident)."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_traverse",
+    "description": "Graph walk from a starting entity. direction=\"forward\" (default) → entities X reaches; direction=\"reverse\" → entities that reach X (\"what depends on X\"). For shortest path between two known entities use aidememo_path. Replaces the separate aidememo_backlinks tool — backlinks is now an alias kept for backwards compatibility.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "entity": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "number",
+          "default": 2
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "forward",
+            "reverse"
+          ],
+          "default": "forward",
+          "description": "forward = outbound (X → ?); reverse = inbound (? → X), the 'who depends on X' query."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict traversal to entities visible in this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "entity"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_aggregate",
+    "description": "Deterministic aggregation primitives on top of hybrid search. Pulls the agent out of the synthesis loop for 'how much / how many / between when' questions — instead of scanning snippets and miscounting, this tool walks matching facts and returns a structured count / sum / timeline the agent reads directly.\n\n**CALL THIS when the user's question is one of**:\n  * 'How much total / combined / in total $X did I spend on Y across (all sessions / this year / etc.)?' → op=sum_currency\n  * 'How many hours / days / weeks total did I spend on X?' → op=sum_duration\n  * 'How many distinct days / dates did event X happen?' → op=count_distinct_dates\n  * 'List events about X in chronological order' → op=timeline\n  * 'How many times did I do / decide / try X?' → op=count or enumerate\n  * 'Group facts about X by entity' → op=by_entity\n\nThe focused 60-question LongMemEval run showed a large multi-session gain when aggregation replaced in-head arithmetic, but the later 240-question balanced run put agentic-loop dispatch within reader noise of the single-call baseline. Treat aidememo_aggregate as insurance for exact counting / summing / timelines, not as a general accuracy lever.\n\n**DON'T CALL THIS for simple retrieval** — 'What did I say about X?', 'When did I last do Y?', 'What's my preference for Z?'. Those are answered by aidememo_query / aidememo_search / aidememo_context. Calling aidememo_aggregate on simple-recall questions wastes a round-trip and (in our measurement) mildly degrades single-fact reasoning by adding tool-call structure where prose suffices.\n\n**Fact-level ops** (each result row = one STORED FACT):\n  * count — N facts matching the query\n  * enumerate — deduped item list (id + content preview)\n  * by_entity — grouped by primary entity with per-group count + fact_types + max_score\n\n**Value-level ops** (Layer-1 structured extraction; walks fact text via aidememo_core::extract_structured to pull typed slots — currency / duration / event_date — without any LLM call):\n  * sum_currency — sum of dollar/won/etc values across matching facts, broken down by ISO unit\n  * sum_duration — sum of durations in seconds + minutes/hours/days/weeks\n  * count_distinct_dates — count of unique dates referenced across matching facts\n  * timeline — chronological list of dated events with fact_id back-reference\n\nValue-level ops accept an optional relevance_threshold (cosine similarity 0..1) that filters facts whose semantic similarity to the query is below the threshold — drops off-topic facts BM25 surfaced (e.g., a $400 hotel quote leaking into a 'bike expenses' sum). Empirically: 0 = no filter, 0.4 ≈ p50 on LongMemEval data; threshold tuning trades coverage vs noise.\n\nIMPORTANT — what each op counts: count is fact rows, sum_currency is sum-of-dollar-values-mentioned-in-any-matching-fact. They answer different question shapes — pick the right primitive.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Hybrid search query (BM25 + semantic). Use the natural-language form of the question — the tool widens K internally."
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "count",
+            "enumerate",
+            "by_entity",
+            "sum_currency",
+            "sum_duration",
+            "count_distinct_dates",
+            "timeline"
+          ],
+          "default": "count",
+          "description": "Fact-level: count / enumerate / by_entity. Value-level (Layer-1 structured extraction): sum_currency / sum_duration / count_distinct_dates / timeline."
+        },
+        "fact_type": {
+          "type": "string",
+          "enum": [
+            "decision",
+            "pattern",
+            "convention",
+            "claim",
+            "note",
+            "question",
+            "preference",
+            "lesson",
+            "error"
+          ],
+          "description": "Optional post-hoc filter on fact_type. Search runs wide; this narrows the count."
+        },
+        "entity": {
+          "type": "string",
+          "description": "Optional entity scope — restrict to facts attached to this entity."
+        },
+        "since": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "description": "Lower bound on observed_at. ISO date / RFC3339 / epoch ms / duration DSL (30d, 4w)."
+        },
+        "current_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude superseded facts."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict search, entity resolution, and aggregation to one source namespace. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "limit": {
+          "type": "number",
+          "default": 50,
+          "description": "Top-K to consider before fact_type filter. Larger → more recall, slower."
+        },
+        "preview_chars": {
+          "type": "number",
+          "default": 120,
+          "description": "Per-item content preview length when op=enumerate."
+        },
+        "relevance_threshold": {
+          "type": "number",
+          "default": 0.0,
+          "description": "For value-level ops only. Cosine similarity 0..1; facts below the threshold are dropped before structured extraction. 0 = no filter (default). 0.4 ≈ p50 on LongMemEval data — drops half the off-topic facts."
+        },
+        "bm25_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip embedding model — pure BM25. Use for deterministic CI/demo smoke runs or when surface-form recall is enough."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_doctor",
+    "description": "Wiki health check: counts, lint issues, and shared-store ergonomics. The `sharing` block reports lock_retry_ms, daemon state, the measured serverless writer envelope, and concrete retry/daemon hints. Call this first if results look wrong or multiple agents share one store.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "aidememo_overview",
+    "description": "First-impression snapshot of the wiki: entity-type buckets with top examples, fact-type distribution, top central entities by fact_count, recent activity, and current/pinned/orphan counts. Designed for an agent arriving at an unfamiliar wiki — one call instead of stats + entity_list + fact_list. IMPORTANT: This is an *orientation map* only. It tells you WHICH entities and topics exist; it does NOT contain the underlying facts. To answer any question that needs specific facts (decisions, conventions, notes, claims) you MUST follow up with `aidememo_query`/`aidememo_search`/`aidememo_fact_list` against the entity names this returns. Don't compose final answers from overview output alone.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "top_n": {
+          "type": "number",
+          "default": 10,
+          "description": "Top-N entities globally and per entity_type bucket"
+        },
+        "recent_days": {
+          "type": "number",
+          "default": 7,
+          "description": "Window in days for the recent_fact_count field"
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_recent",
+    "description": "Recently added/updated facts. Defaults to the last 7 days, 20 facts. Returns {\"facts\": [...]}. For full context on a topic (search + graph + recent in one call) use aidememo_query.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number",
+          "default": 20
+        },
+        "last": {
+          "type": "string",
+          "description": "Lookback window, e.g. '30d', '12h', '4w', '1y'. Wins over last_days when both set."
+        },
+        "last_days": {
+          "type": "number",
+          "default": 7
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict recent facts to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_context",
+    "description": "Single-call agent-turn entry point. One round-trip returns the full retrieval envelope: pinned facts (always-on tier), personalisation (preference / lesson / error — decay-exempt), recent activity, and (when `topic` is given) topic-specific search hits + traverse + relevant lessons + relevant errors for the matched entities. Replaces the aidememo_session_start → aidememo_query → aidememo_search chain most agents do at the top of every turn. Use aidememo_search / aidememo_query / aidememo_fact_list for follow-up specific lookups; use aidememo_context for the broad opening read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Optional topic / entity name. Without it the response is session-start-style (pinned + personalisation + recent). With it, adds topic-specific search + traverse + topic-related lessons / errors."
+        },
+        "limit": {
+          "type": "number",
+          "default": 10,
+          "description": "Max topic search hits"
+        },
+        "pinned_limit": {
+          "type": "number",
+          "default": 10
+        },
+        "recent_limit": {
+          "type": "number",
+          "default": 10
+        },
+        "recent_days": {
+          "type": "number",
+          "default": 7
+        },
+        "depth": {
+          "type": "number",
+          "default": 2,
+          "description": "Traverse depth if topic resolves to an entity"
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict pinned, personalisation, recent, and topic context to this source namespace / tenant / upstream id. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "full",
+            "text"
+          ],
+          "default": "full",
+          "description": "full = JSON envelope (4 sections, full metadata). text = sectioned markdown summary (~3-4× smaller, drops timestamps + entity metadata, keeps last-6 ULID for follow-up aidememo_fact_get). Use text for opening-turn prompt injection, full for downstream parsing."
+        },
+        "preview_chars": {
+          "type": "number",
+          "default": 160,
+          "description": "Per-fact content cap when format=text."
+        },
+        "max_chars": {
+          "type": "number",
+          "description": "Hard cap on text output. When set, trims sections back-to-front (topic > recent > personalisation > pinned). Only honoured for format=text."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_workflow_start",
+    "description": "Start an issue/PR/ticket-driven coding workflow. Creates a tracked session entity, stores the incoming ticket as a question fact, and returns a context pack with relevant search hits, decisions, lessons, and errors. Use this when an automation trigger has only a short title/body and the agent needs project memory before acting. Pass the returned session_id to aidememo_fact_add or aidememo_fact_add_many for facts learned during the workflow so later session-level queries can reconstruct the task thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Issue / PR / ticket title or short workflow trigger text."
+        },
+        "body": {
+          "type": "string",
+          "description": "Optional issue / PR / ticket body."
+        },
+        "source": {
+          "type": "string",
+          "description": "Optional upstream source id, e.g. github:org/repo#123 or linear:ENG-42."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace / tenant / agent id for shared-store scoping. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "actor_id": {
+          "type": "string",
+          "description": "Optional writer identity for provenance, independent of source_id. If omitted, MCP falls back to AIDEMEMO_ACTOR_ID when set."
+        },
+        "parent_session_id": {
+          "type": "string",
+          "description": "Optional prior tracked session. Creates a continued_from edge so compressed or resumed workflows retain lineage."
+        },
+        "limit": {
+          "type": "number",
+          "default": 8,
+          "description": "Max context search hits."
+        },
+        "depth": {
+          "type": "number",
+          "default": 2,
+          "description": "Graph traversal depth for the topic query."
+        },
+        "recent_limit": {
+          "type": "number",
+          "default": 5,
+          "description": "Recent facts attached to the resolved entity."
+        },
+        "bm25_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip semantic embedding lookup. Use for deterministic CI/demo smoke runs or when surface-form recall is enough."
+        }
+      },
+      "required": [
+        "title"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_session_canvas",
+    "description": "Return a bounded, read-only Markdown + Mermaid canvas for a tracked session. Use before resuming a long workflow: it gives the agent a compact map plus fact-id drill-down commands instead of injecting the entire session thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Tracked session entity id/name, e.g. session-01H... . If omitted, the MCP process falls back to AIDEMEMO_SESSION_ID."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Alias for session."
+        },
+        "limit": {
+          "type": "number",
+          "default": 80,
+          "description": "Max facts from the session thread to include."
+        },
+        "include_superseded": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include superseded facts for historical/audit replay."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict the session and its facts to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_handoff",
+    "description": "Create a bounded handoff packet for another coding agent or account alias. It preserves the workflow session id, routes by actor/agent/profile metadata, carries focus and an observable done_when condition, groups decisions/questions/risks, and keeps fact ids for verification. Default is a read-only preview. Set dispatch=true with to_actor to persist a small pull-based assignment pointer. Local mode also needs from_actor. This is not a message queue.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Tracked workflow session id/name. If omitted, falls back to AIDEMEMO_SESSION_ID."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Alias for session."
+        },
+        "from_actor": {
+          "type": "string",
+          "description": "Sending account/installation alias, e.g. codex-one. Falls back to AIDEMEMO_ACTOR_ID."
+        },
+        "from": {
+          "type": "string",
+          "description": "Producing route shorthand AGENT[/PROFILE], e.g. codex/coding. Do not combine with from_agent/from_profile."
+        },
+        "to": {
+          "type": "string",
+          "description": "Receiving route shorthand AGENT[/PROFILE], e.g. hermes/reviewer. Do not combine with to_agent/to_profile."
+        },
+        "from_agent": {
+          "type": "string",
+          "description": "Producing agent, e.g. codex, claude-code, or hermes."
+        },
+        "from_profile": {
+          "type": "string",
+          "description": "Producing profile, e.g. coding or researcher. Routing metadata only."
+        },
+        "to_agent": {
+          "type": "string",
+          "description": "Receiving agent, e.g. claude-code or hermes."
+        },
+        "to_profile": {
+          "type": "string",
+          "description": "Receiving profile, e.g. reviewer. Routing metadata only."
+        },
+        "to_actor": {
+          "type": "string",
+          "description": "Receiving account/installation alias, e.g. codex-two. Required when dispatch=true."
+        },
+        "focus": {
+          "type": "string",
+          "description": "Explicit next objective for the receiving agent."
+        },
+        "done_when": {
+          "type": "string",
+          "description": "Observable completion condition the receiver should satisfy before returning the workflow."
+        },
+        "kanban_task": {
+          "type": "string",
+          "description": "Optional upstream Hermes Kanban task. Falls back to HERMES_KANBAN_TASK and remains the canonical lifecycle owner."
+        },
+        "kanban_board": {
+          "type": "string",
+          "description": "Optional upstream Hermes Kanban board. Falls back to HERMES_KANBAN_BOARD."
+        },
+        "dispatch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Persist an addressable assignment pointer. False keeps the existing read-only artifact behavior."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict evidence to the shared memory namespace. Unlike profile names, this is the retrieval scope. If omitted, falls back to AIDEMEMO_SOURCE_ID."
+        },
+        "limit": {
+          "type": "number",
+          "default": 40,
+          "description": "Max session facts included in the packet."
+        },
+        "include_superseded": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include superseded facts for historical/audit replay."
+        },
+        "rex_host": {
+          "type": "string",
+          "description": "Optional target Rex host (`auto` probes CPU/RAM/panes across hosts and picks the spare host, or pass host label/address)."
+        },
+        "rex_session": {
+          "type": "string",
+          "description": "Optional target Rex session label/id (e.g. `work`, `Future`) for cross-session wake or worker spawn."
+        },
+        "rex_tab": {
+          "type": "string",
+          "description": "Optional target Rex tab/window label/id for cross-tab wake."
+        },
+        "rex_block": {
+          "type": "string",
+          "description": "Explicit target Rex block id override for wakeup."
+        },
+        "rex_wake": {
+          "type": "boolean",
+          "default": false,
+          "description": "Send a 1-line wakeup prompt to the receiving Rex pane after dispatch=true."
+        },
+        "rex_spawn": {
+          "type": "string",
+          "enum": [
+            "window",
+            "split"
+          ],
+          "description": "Launch the receiving worker immediately inside Rex (`window` or `split`) using rex_host / rex_session."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Optional workspace path on the target host (used for git patch capture and worker spawn)."
+        },
+        "with_patch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Capture uncommitted git diff (<=256 KiB) into the handoff packet for cross-host/branch workers."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_handoff_inbox",
+    "description": "Pull assignments addressed to this account/installation alias, record external-worker liveness, derive a small work view, or acknowledge and return a linked result fact. Records only point to tracked sessions; there are no topics, offsets, consumer groups, retries, or copied message payloads. Hermes Kanban remains the canonical lifecycle when linked. Local mode uses actor_id or AIDEMEMO_ACTOR_ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "outbox",
+            "show",
+            "heartbeat",
+            "board",
+            "status",
+            "accept",
+            "return",
+            "complete",
+            "topology",
+            "hosts"
+          ],
+          "default": "list"
+        },
+        "probe": {
+          "type": "boolean",
+          "default": true,
+          "description": "For action=hosts, probe CPU load, free RAM, reachability, and active panes across Rex hosts."
+        },
+        "rex_host": {
+          "type": "string",
+          "description": "For action=topology, optional Rex host label/address override."
+        },
+        "rex_session": {
+          "type": "string",
+          "description": "For action=topology, filter tabs to one Rex session label/id."
+        },
+        "actor_id": {
+          "type": "string",
+          "description": "Account/installation alias, e.g. codex-two; falls back to AIDEMEMO_ACTOR_ID."
+        },
+        "handoff_id": {
+          "type": "string",
+          "description": "Required for show, heartbeat, status, accept, return, or complete. show and board do not require actor_id."
+        },
+        "claim_id": {
+          "type": "string",
+          "description": "Local mode optional unique automatic-worker claim token for accept. Remote profiles generate their claim and reject this override."
+        },
+        "result_fact_id": {
+          "type": "string",
+          "description": "For return, a receiver-written fact attached to this handoff's session and source."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "description": "For return. succeeded completes the acknowledgement; failed preserves accepted state for orchestrator policy."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "For list, restrict assignments to one shared memory namespace. Falls back to AIDEMEMO_SOURCE_ID."
+        },
+        "stale_after": {
+          "type": "string",
+          "default": "1h",
+          "description": "For board, inactivity window before work moves to attention."
+        },
+        "include_completed": {
+          "type": "boolean",
+          "description": "Defaults to true for outbox so returned results remain visible; false for receiver list."
+        },
+        "limit": {
+          "type": "integer",
+          "default": 20
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_profile_export",
+    "description": "Return a read-only project_profile.md text artifact derived from current typed facts. Use to hydrate agent prompts with durable decisions, conventions, lessons, and errors while preserving fact ids for drill-down.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number",
+          "default": 80,
+          "description": "Max current facts to consider before grouping by type."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace / tenant / upstream id. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "include_sessions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include tracked session/ticket facts in the profile. Default keeps the profile focused on durable project facts."
+        }
+      }
+    }
+  },
+  {
+    "name": "aidememo_query",
+    "description": "Topic-only retrieval (search + entity + traverse + recent). Lighter than aidememo_context — no pinned / personalisation tier. Prefer aidememo_context for an agent's opening turn; use aidememo_query for follow-up topic dives. Defaults to current_only=true. Modes: naive (search only), local (entity + neighbors, no global search), hybrid (default), global (broader scan). Agent context cost: pass `format:\"compact\"` to truncate each snippet's content to a preview (cuts result size ~3×). Hard-cap with `max_chars:N` to fit a turn budget — overflow drops `related` first, then uniformly shrinks snippet previews.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Topic, entity name, or alias"
+        },
+        "limit": {
+          "type": "number",
+          "default": 10,
+          "description": "Max search hits"
+        },
+        "depth": {
+          "type": "number",
+          "default": 2,
+          "description": "Traverse depth if topic is an entity"
+        },
+        "recent_limit": {
+          "type": "number",
+          "default": 10,
+          "description": "Max recent facts"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "naive",
+            "local",
+            "hybrid",
+            "global"
+          ],
+          "default": "hybrid"
+        },
+        "current_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude superseded facts. Pass false for historical / timeline queries."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Restrict search and recent facts to this source namespace / tenant / upstream id. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "full",
+            "compact",
+            "text"
+          ],
+          "default": "full",
+          "description": "full = JSON with all metadata. compact = JSON with truncated snippet content (drops bytes ~10%). text = markdown bullet summary, drops JSON envelope (~5× smaller, drops timestamps & entity metadata, keeps last-6 ULID suffix for follow-up aidememo_fact_get). Use text for agent prompt injection."
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "fact",
+            "entity",
+            "session"
+          ],
+          "default": "fact",
+          "description": "Granularity of returned hits. fact = flat snippet list (best for pinpoint lookups: SS-user, abstention). entity = grouped per primary entity, mirroring the bench's session-level pattern that lifted multi-session +20pt and temporal +20pt. session = roll up per tracked-session entity (\"session:\" prefix; auto-created by `aidememo session new`) and emit each session's FULL fact list as one chronological block — restores dialog coherence for cross-turn questions (KU/temporal/SS-pref +10-20pt in our 60q MiniMax measurement). Storage cost: 0 (computed on read via fact_list per unique session entity). Currently only honoured by format=text — format=full / compact stay snippet-flat for stable JSON schema."
+        },
+        "preview_chars": {
+          "type": "number",
+          "default": 200,
+          "description": "Per-snippet content preview length when format=compact. Agent can drill in via aidememo_fact_get for any rank."
+        },
+        "max_chars": {
+          "type": "number",
+          "description": "Hard cap on serialized result size (in chars). When set, the tool drops `related` first then trims previews until under budget. Use to bound agent turn cost."
+        }
+      },
+      "required": [
+        "topic"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_entity_describe",
+    "description": "Set the entity's compiled-truth summary — a synthesized prose understanding distinct from the fact list. Pass an empty string to clear. The summary is the headline answer for 'what do we know about X?'.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Prose summary; empty string clears."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Entity summaries are global metadata, so any source-scoped identity is rejected. Omit only for an intentionally unscoped local MCP process."
+        }
+      },
+      "required": [
+        "name",
+        "summary"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_add",
+    "description": "Add a fact to AideMemo.\n\n**SELF-EXTRACTION PATTERN**: Before calling, classify the content yourself from the menu below. AideMemo deliberately does NOT ship a built-in LLM-aided ingest pipeline (cf. Mem0 / Letta) — instead it relies on the calling agent's own reasoning, which is almost always a stronger model than AideMemo could ever embed. Pick the right `fact_type` (preference / lesson / error / decision / convention / claim / note) so the in-pipeline weighting (decay-exempt + 2× boost on personalisation tiers) actually fires on the right facts. If `fact_type` is omitted, AideMemo applies the same deterministic keyword cue table below and returns `fact_type_source:\"inferred\"` when it finds a strong non-note type; explicit `fact_type:\"note\"` is preserved but may return `fact_type_hint` when the content looks mistyped.\n\nClassification cues (in order of specificity):\n* 'I prefer X' / 'my favorite is Y' / 'I like Z' → preference\n* 'I decided to X' / 'I chose Y' / 'going with Z' → decision\n* 'tried X but Y' / 'turns out' / 'wish I had' → lesson\n* 'avoid X' / 'never again' / 'was a mistake' → error\n* 'always X' / 'every time' / 'I never X' → convention\n* 'X uses Y for Z' / architectural assertion → pattern\n* factual claim with no opinion → claim\n* default catch-all → note\n\nBy default the tool runs a BM25 dedup check on the new content first — if a high-overlap existing fact is found it appears as `existing_similar` in the response (the new fact is still added; the agent decides whether to aidememo_fact_supersede the older one). Missing entities are auto-created (default type Unknown) and reported in `auto_created_entities`. If an auto-created name is fuzzily similar to an existing entity (e.g. typo: 'Postgrs' vs existing 'Postgres'), the candidates appear as `entity_name_alternatives` so the agent can decide to alias or merge instead of leaving a fragmented graph. If AIDEMEMO_FACT_TYPE_SHADOW_LOG is set, the successful write is also appended to that JSONL corpus for offline fact_type adapter training; this never changes the stored fact. Returns {id, content, entity_names, fact_type, fact_type_source, fact_type_hint, created_at, auto_created_entities, entity_name_alternatives, existing_similar, shadow_corpus}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Entity names or aliases. Unknown names are auto-created."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace / tenant / upstream id. Use with aidememo_search/aidememo_query source_id filters to isolate shared-store reads. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "actor_id": {
+          "type": "string",
+          "description": "Optional writer identity for provenance, independent of source_id. If omitted, MCP falls back to AIDEMEMO_ACTOR_ID when set."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional workflow session id returned by aidememo_workflow_start. When set, the fact is attached to that session entity so later level:\"session\" queries can reconstruct the task thread."
+        },
+        "fact_type": {
+          "type": "string",
+          "enum": [
+            "decision",
+            "pattern",
+            "convention",
+            "claim",
+            "note",
+            "question",
+            "preference",
+            "lesson",
+            "error",
+            "unknown"
+          ],
+          "description": "Self-classify before calling — see the trigger cues in the tool description. If omitted, strong cues are inferred deterministically; explicit note is preserved and may return fact_type_hint. Atomic types (decision/pattern/convention) are mutually exclusive per entity — use aidememo_fact_supersede to retire the old one. Non-atomic (claim/note/question/preference/lesson/error) coexist freely."
+        },
+        "dedup_check": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run a BM25 similarity search against the new content before adding. Disable for trusted bulk imports to save the latency."
+        }
+      },
+      "required": [
+        "content"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_add_many",
+    "description": "Add many facts in a single transaction. Dramatically faster than many sequential aidememo_fact_add calls because the disk fsync cost is paid once per batch. Each item has the same shape as aidememo_fact_add's args. Classify each item yourself before calling (decision / lesson / error / preference / convention / claim / note) so aidememo's type-aware ranking can surface the right memories later; if an item omits fact_type, strong cues are inferred deterministically and returned as fact_type_source:\"inferred\". Pass top-level session_id from aidememo_workflow_start to attach every item to the current workflow, or item.session_id to override per fact. If AIDEMEMO_FACT_TYPE_SHADOW_LOG is set, successful writes are also appended to that JSONL corpus for offline fact_type adapter training; this never changes the stored facts. Returns {count, facts:[{id, entity_names, fact_type, fact_type_source, fact_type_hint}], auto_created_entities, shadow_corpus} — the dedup'd auto-created list lets you confirm new entities at a glance.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "entities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "source_id": {
+                "type": "string",
+                "description": "Optional source namespace / tenant / upstream id. Overrides top-level source_id / AIDEMEMO_SOURCE_ID for this item."
+              },
+              "actor_id": {
+                "type": "string",
+                "description": "Optional writer identity. Overrides top-level actor_id / AIDEMEMO_ACTOR_ID for this item."
+              },
+              "session_id": {
+                "type": "string",
+                "description": "Optional workflow session id returned by aidememo_workflow_start. Overrides top-level session_id for this item."
+              },
+              "fact_type": {
+                "type": "string",
+                "enum": [
+                  "decision",
+                  "pattern",
+                  "convention",
+                  "claim",
+                  "note",
+                  "question",
+                  "preference",
+                  "lesson",
+                  "error",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "content"
+            ]
+          }
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional workflow session id returned by aidememo_workflow_start. Applies to every item unless item.session_id is set."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Optional source namespace / tenant / upstream id. Applies to every item unless item.source_id is set. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        },
+        "actor_id": {
+          "type": "string",
+          "description": "Optional writer identity. Applies to every item unless item.actor_id is set. If omitted, MCP falls back to AIDEMEMO_ACTOR_ID when set."
+        }
+      },
+      "required": [
+        "items"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_supersede",
+    "description": "Mark an old fact as superseded by a new one. The old fact stays in the store but won't appear in current_only queries (the default for aidememo_search / aidememo_query / aidememo_fact_list). Use this when a decision was overturned or a value changed; for typo fixes use aidememo_fact_edit. The historical timeline is preserved — aidememo_search with `as_of:<date>` replays past state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "old_id": {
+          "type": "string",
+          "description": "ULID of the fact being replaced"
+        },
+        "new_id": {
+          "type": "string",
+          "description": "ULID of the replacement fact (must already exist; create it first via aidememo_fact_add)"
+        },
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Validate both ULIDs and return before/after content without writing. Use this to confirm you're about to retire the right fact."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Both facts must belong to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "old_id",
+        "new_id"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_archive",
+    "description": "Move facts from the hot store into the cold-tier archive (`<store>.cold.sqlite` for SQLite). The hot store shrinks; cold preserves the FactId so `aidememo_fact_get` keeps resolving the archived fact for audit / soft-recovery. Archived facts drop out of `aidememo_search` / `aidememo_query` results by default — pass `include_archive:true` to either tool to merge cold-tier matches back in. Use sparingly, in batch, for facts you've decided are no longer hot context: old conversation logs, deprecated decisions worth keeping for history, etc.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of fact ULIDs to archive."
+        },
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Count valid candidates but do not move anything."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Every fact must belong to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "ids"
+      ]
+    }
+  },
+  {
+    "name": "aidememo_fact_edit",
+    "description": "Edit a fact's content in place. Choose exactly one of append / prepend / find+replace / content. Use this for typo fixes or clarifications — for semantic changes use aidememo_fact_supersede instead so the timeline is preserved.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Fact ULID"
+        },
+        "append": {
+          "type": "string",
+          "description": "Text to append (newline-joined)"
+        },
+        "prepend": {
+          "type": "string",
+          "description": "Text to prepend (newline-joined)"
+        },
+        "find": {
+          "type": "string",
+          "description": "Substring to find (must use with replace)"
+        },
+        "replace": {
+          "type": "string",
+          "description": "Replacement text (must use with find)"
+        },
+        "content": {
+          "type": "string",
+          "description": "Replace the entire content"
+        },
+        "dry_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "Compute the new content (and validate the operation) but skip the write. Returns `{before, after}` so the agent can review."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "The fact must belong to this source. If omitted, MCP falls back to AIDEMEMO_SOURCE_ID when set."
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+]

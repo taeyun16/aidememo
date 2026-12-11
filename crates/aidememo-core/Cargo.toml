@@ -10,8 +10,7 @@ version.workspace = true
 
 [features]
 default = ["sqlite"]
-redb = ["dep:redb"]
-semantic = ["model2vec-rs", "ureq", "simsimd", "instant-distance", "bincode"]
+semantic = ["model2vec-rs", "ureq", "simsimd", "instant-distance", "bincode", "lru"]
 semantic-adapt = ["semantic"]
 # `fastembed` opts the user into ONNX-runtime-backed BGE / E5 embedding
 # models via the `fastembed` crate (which uses pykeio/ort under the hood).
@@ -22,11 +21,7 @@ semantic-adapt = ["semantic"]
 # English-tuned model.
 fastembed = ["semantic", "dep:fastembed"]
 s3 = ["sqlite", "dep:aws-config", "aws-sdk-s3", "zstd"]
-sqlite = ["dep:rusqlite"]
-# `analytics` opts the user into DuckDB-backed OLAP analytics engine.
-# Derived projection rebuilt from canonical facts/entities/relations.
-# Adds ~15 MB for bundled DuckDB library.
-analytics = ["dep:duckdb"]
+sqlite = []
 
 [dependencies]
 # 직렬화
@@ -37,20 +32,12 @@ serde_json = "1.0"
 toml = "0.8"
 
 # 영속 스토리지
-redb = { version = "4.2", optional = true }
-rusqlite = { version = "0.41.0", default-features = false, features = ["bundled", "backup"], optional = true }
-
-# 분석 엔진 (선택)
-duckdb = { version = "1.1", features = ["bundled"], optional = true }
-
-# 검색 엔진
-bm25 = "2.3"
+rusqlite = { version = "0.41.0", default-features = false, features = ["bundled", "backup"] }
 
 # SIMD 텍스트 검색
 memchr = "2.5"
 
 # 퍼지 매칭
-strsim = "0.11"
 trigram = "0.4"
 
 # ID 생성
@@ -108,7 +95,7 @@ bincode = { version = "1.3", optional = true }
 
 # LRU cache for query embeddings (Tier 7-A). Repeated queries skip the
 # Model2Vec inference entirely. Tiny dep, well-maintained.
-lru = "0.18"
+lru = { version = "0.18", optional = true }
 
 # S3 공유 (선택)
 # Keep the SDK's standard client/runtime features while excluding its legacy
@@ -133,4 +120,8 @@ walkdir = "2.4"
 tracing = "0.1"
 
 [dev-dependencies]
+rusqlite = { version = "0.41.0", default-features = false, features = ["bundled", "backup"] }
+serde_json = "1.0"
 tempfile = "3.10"
+
+[lints]

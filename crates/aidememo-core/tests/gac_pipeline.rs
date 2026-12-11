@@ -23,15 +23,7 @@ use tempfile::tempdir;
 
 fn open_temp_wiki(dir: &tempfile::TempDir) -> AideMemo {
     let mut config = Config::default();
-    if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-        config.store.backend = "redb".to_string();
-    }
-    let suffix = if config.store.backend == "redb" {
-        "redb"
-    } else {
-        "sqlite"
-    };
-    let store_path = dir.path().join(format!("test.{suffix}"));
+    let store_path = dir.path().join("test.sqlite");
     config.store.path = store_path.to_string_lossy().into_owned();
     AideMemo::open(&store_path, config).unwrap()
 }

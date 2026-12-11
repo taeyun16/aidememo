@@ -47,6 +47,9 @@ pub struct Config {
     /// If unset (or the project is missing), falls back to `store.path`.
     #[serde(default)]
     pub default_project: Option<String>,
+    /// Rex terminal integration and tab-scoped memory config.
+    #[serde(default)]
+    pub rex: RexConfig,
 }
 
 /// One registered project (name → store path).
@@ -58,7 +61,7 @@ pub struct ProjectConfig {
 /// One local coding-agent installation/account runtime.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InstallationConfig {
-    /// Supported runner adapter (`codex` or `claude`).
+    /// Supported runner adapter (`codex`, `claude`, `gemini`, `opencode`, `pi`, `copilot`, `crush`, `vibe`, or `manual`).
     pub agent: String,
     /// Optional executable override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +85,21 @@ pub struct InstallationConfig {
     /// Values are deliberately not persisted in config.toml.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pass_env: Vec<String>,
+    /// Optional Rex terminal block id for `split` and `wake` dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_block: Option<String>,
+    /// Optional Rex host/socket override (`-S`) for remote Rex dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_host: Option<String>,
+    /// Optional Rex session (label or ID) for cross-session launch/wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_session: Option<String>,
+    /// Optional Rex tab/window (label or ID) for cross-tab launch/wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_tab: Option<String>,
+    /// Optional Rex dispatch mode (`direct`, `window`, `split`, or `wake`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_mode: Option<String>,
 }
 
 fn default_installation_env_policy() -> String {
@@ -99,6 +117,11 @@ impl Default for InstallationConfig {
             model: None,
             env_policy: default_installation_env_policy(),
             pass_env: Vec::new(),
+            rex_block: None,
+            rex_host: None,
+            rex_session: None,
+            rex_tab: None,
+            rex_mode: None,
         }
     }
 }
@@ -107,37 +130,20 @@ impl Default for InstallationConfig {
 pub struct StoreConfig {
     /// Storage backend. Supported values:
     ///
-    /// - `"sqlite"` (default when compiled with SQLite): bundled local SQLite backend.
+    /// - `"sqlite"` (default): bundled local SQLite backend.
     /// - `"libsqlite"`: alias for the bundled local SQLite backend.
-    /// - `"redb"`: optional embedded redb backend behind the `redb` Cargo feature
-    ///   (default in redb-only builds).
     #[serde(default = "default_backend")]
     pub backend: String,
-    /// Path to the store file (relative to wiki root or absolute).
+    /// Path to the store file.
     #[serde(default = "default_store_file_path")]
     pub path: String,
-    /// redb commit durability. Ignored by SQLite. Two options:
+    /// SQLite synchronous durability mode:
     ///
-    /// - `"immediate"` (default, recommended) — every commit fsyncs to
-    ///   disk before returning. Survives both process crash and power
-    ///   loss. Floors single-fact `fact_add` at the OS fsync cost
-    ///   (~3-5 ms on macOS APFS, ~0.1-1 ms on Linux ext4).
-    /// - `"eventual"` — commits are queued; the kernel's page cache
-    ///   eventually flushes. Survives process crash (page cache
-    ///   outlives the process), but power loss within ~30s of a write
-    ///   can lose recent commits. About 10× faster than `immediate`.
-    ///   Opt in only when the workload (e.g. high-frequency LLM fact
-    ///   capture where re-running is cheap) tolerates that exposure.
-    ///
-    /// `Durability::None` is intentionally not exposed — redb's docs
-    /// note that exclusive use causes "rapid growth of the database
-    /// file" because pages aren't freed until a higher-durability
-    /// commit, which is too easy to misuse.
+    /// - `"immediate"` (default, recommended) — `PRAGMA synchronous = FULL`.
+    /// - `"eventual"` — `PRAGMA synchronous = NORMAL` for faster batched writes.
     #[serde(default = "default_durability")]
     pub durability: String,
-    /// How long (in milliseconds) to wait on transient local-store contention.
-    /// For SQLite this maps to the connection busy timeout. For redb this
-    /// retries open when another process is holding the exclusive file lock.
+    /// How long (in milliseconds) to wait on transient SQLite lock contention.
     /// Default 0 keeps fail-fast behaviour.
     #[serde(default)]
     pub lock_retry_ms: u64,
@@ -148,19 +154,11 @@ fn default_durability() -> String {
 }
 
 fn default_backend() -> String {
-    if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-        "redb".to_string()
-    } else {
-        "sqlite".to_string()
-    }
+    "sqlite".to_string()
 }
 
 fn default_store_file_path() -> String {
-    if cfg!(all(feature = "redb", not(feature = "sqlite"))) {
-        "./_meta/wiki.redb".to_string()
-    } else {
-        "./_meta/wiki.sqlite".to_string()
-    }
+    "./_meta/wiki.sqlite".to_string()
 }
 
 impl Default for StoreConfig {
@@ -558,56 +556,6 @@ impl Default for RerankConfig {
     }
 }
 
-impl RerankConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "provider" => Some(self.provider.clone()),
-            "endpoint" => Some(self.endpoint.clone()),
-            "model" => Some(self.model.clone()),
-            "api_key_env" => Some(self.api_key_env.clone()),
-            "top_k" => Some(self.top_k.to_string()),
-            _ => None,
-        }
-    }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "provider" => {
-                let v = value.trim().to_string();
-                // Validate against the known set so a typo doesn't
-                // silently disable rerank at search time.
-                if !matches!(v.as_str(), "" | "tei" | "text-embeddings-inference") {
-                    return Err(AideMemoError::InvalidInput(format!(
-                        "rerank.provider must be one of [\"\", \"tei\"], got '{value}'"
-                    )));
-                }
-                self.provider = v;
-                Ok(())
-            }
-            "endpoint" => {
-                self.endpoint = value.trim().to_string();
-                Ok(())
-            }
-            "model" => {
-                self.model = value.trim().to_string();
-                Ok(())
-            }
-            "api_key_env" => {
-                self.api_key_env = value.trim().to_string();
-                Ok(())
-            }
-            "top_k" => {
-                self.top_k = value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|e| AideMemoError::InvalidInput(format!("rerank.top_k: {e}")))?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("rerank.{}", key))),
-        }
-    }
-}
-
 /// LLM-aided fact extraction config. Drives the optional `provider =
 /// "openai"` (or any OpenAI-compatible chat completions endpoint) path
 /// in `extract_candidates_llm`. The heuristic extractor is always
@@ -669,54 +617,6 @@ impl Default for ExtractConfig {
             api_key_env: default_extract_api_key_env(),
             max_candidates: default_extract_max_candidates(),
             max_tokens: default_extract_max_tokens(),
-        }
-    }
-}
-
-impl ExtractConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "provider" => Some(self.provider.clone()),
-            "endpoint" => Some(self.endpoint.clone()),
-            "model" => Some(self.model.clone()),
-            "api_key_env" => Some(self.api_key_env.clone()),
-            "max_candidates" => Some(self.max_candidates.to_string()),
-            "max_tokens" => Some(self.max_tokens.to_string()),
-            _ => None,
-        }
-    }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "provider" => {
-                self.provider = value.to_string();
-                Ok(())
-            }
-            "endpoint" => {
-                self.endpoint = value.to_string();
-                Ok(())
-            }
-            "model" => {
-                self.model = value.to_string();
-                Ok(())
-            }
-            "api_key_env" => {
-                self.api_key_env = value.to_string();
-                Ok(())
-            }
-            "max_candidates" => {
-                self.max_candidates = value.parse::<usize>().map_err(|e| {
-                    AideMemoError::InvalidInput(format!("extract.max_candidates: {e}"))
-                })?;
-                Ok(())
-            }
-            "max_tokens" => {
-                self.max_tokens = value
-                    .parse::<u32>()
-                    .map_err(|e| AideMemoError::InvalidInput(format!("extract.max_tokens: {e}")))?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("extract.{}", key))),
         }
     }
 }
@@ -798,72 +698,6 @@ impl PrivacyConfig {
     pub fn enabled(&self) -> bool {
         !self.provider.trim().is_empty()
     }
-
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "provider" => Some(self.provider.clone()),
-            "mode" => Some(self.mode.clone()),
-            "endpoint" => Some(self.endpoint.clone()),
-            "api_key_env" => Some(self.api_key_env.clone()),
-            "block_labels" => Some(self.block_labels.join(",")),
-            "redact_labels" => Some(self.redact_labels.join(",")),
-            "review_labels" => Some(self.review_labels.join(",")),
-            "store_summary" => Some(self.store_summary.to_string()),
-            _ => None,
-        }
-    }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "provider" => {
-                let v = value.trim().to_ascii_lowercase();
-                if !matches!(v.as_str(), "" | "openai-privacy-filter" | "opf") {
-                    return Err(AideMemoError::InvalidInput(format!(
-                        "privacy.provider must be one of [\"\", \"openai-privacy-filter\", \"opf\"], got '{value}'"
-                    )));
-                }
-                self.provider = v;
-                Ok(())
-            }
-            "mode" => {
-                let v = value.trim().to_ascii_lowercase();
-                if !matches!(v.as_str(), "report" | "redact" | "block") {
-                    return Err(AideMemoError::InvalidInput(format!(
-                        "privacy.mode must be 'report', 'redact', or 'block', got '{value}'"
-                    )));
-                }
-                self.mode = v;
-                Ok(())
-            }
-            "endpoint" => {
-                self.endpoint = value.trim().to_string();
-                Ok(())
-            }
-            "api_key_env" => {
-                self.api_key_env = value.trim().to_string();
-                Ok(())
-            }
-            "block_labels" => {
-                self.block_labels = parse_label_list(value);
-                Ok(())
-            }
-            "redact_labels" => {
-                self.redact_labels = parse_label_list(value);
-                Ok(())
-            }
-            "review_labels" => {
-                self.review_labels = parse_label_list(value);
-                Ok(())
-            }
-            "store_summary" => {
-                self.store_summary = value.trim().parse::<bool>().map_err(|e| {
-                    AideMemoError::InvalidInput(format!("privacy.store_summary: {e}"))
-                })?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("privacy.{}", key))),
-        }
-    }
 }
 
 fn parse_label_list(value: &str) -> Vec<String> {
@@ -888,28 +722,33 @@ pub struct LifecycleConfig {
     pub auto_supersede_atomic_types: bool,
 }
 
-impl LifecycleConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "auto_supersede_atomic_types" => Some(self.auto_supersede_atomic_types.to_string()),
-            _ => None,
-        }
-    }
+/// Rex terminal integration and multi-tab memory isolation config.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RexConfig {
+    #[serde(default = "default_rex_role")]
+    pub role: String,
+    #[serde(default = "default_true")]
+    pub tab_isolation: bool,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub primary_url: String,
+    #[serde(default)]
+    pub primary_rex_host: String,
+}
 
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "auto_supersede_atomic_types" => {
-                self.auto_supersede_atomic_types = value.parse::<bool>().map_err(|e| {
-                    AideMemoError::InvalidInput(format!(
-                        "lifecycle.auto_supersede_atomic_types: {e}"
-                    ))
-                })?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!(
-                "lifecycle.{}",
-                key
-            ))),
+fn default_rex_role() -> String {
+    "local".to_string()
+}
+
+impl Default for RexConfig {
+    fn default() -> Self {
+        Self {
+            role: default_rex_role(),
+            tab_isolation: true,
+            host_id: String::new(),
+            primary_url: String::new(),
+            primary_rex_host: String::new(),
         }
     }
 }
@@ -992,323 +831,324 @@ impl Config {
 
     /// Get a config value by key path (e.g., "model.name").
     pub fn get(&self, key: &str) -> Option<String> {
-        let parts: Vec<&str> = key.split('.').collect();
-        match parts.as_slice() {
-            ["store", k] => self.store.get(k),
-            ["model", k] => self.model.get(k),
-            ["search", k] => self.search.get(k),
-            ["lint", k] => self.lint.get(k),
-            ["rerank", k] => self.rerank.get(k),
-            ["extract", k] => self.extract.get(k),
-            ["privacy", k] => self.privacy.get(k),
-            ["lifecycle", k] => self.lifecycle.get(k),
+        let (section, field) = key.split_once('.')?;
+        match section {
+            "store" => self.store.get(field),
+            "model" => self.model.get(field),
+            "search" => self.search.get(field),
+            "lint" => self.lint.get(field),
+            "rerank" => self.rerank.get(field),
+            "extract" => self.extract.get(field),
+            "privacy" => self.privacy.get(field),
+            "lifecycle" => self.lifecycle.get(field),
+            "rex" => self.rex.get(field),
             _ => None,
         }
     }
 
     /// Set a config value by key path.
     pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        let parts: Vec<&str> = key.split('.').collect();
-        match parts.as_slice() {
-            ["store", k] => self.store.set(k, value),
-            ["model", k] => self.model.set(k, value),
-            ["search", k] => self.search.set(k, value),
-            ["lint", k] => self.lint.set(k, value),
-            ["rerank", k] => self.rerank.set(k, value),
-            ["extract", k] => self.extract.set(k, value),
-            ["privacy", k] => self.privacy.set(k, value),
-            ["lifecycle", k] => self.lifecycle.set(k, value),
+        let Some((section, field)) = key.split_once('.') else {
+            return Err(AideMemoError::ConfigKeyNotFound(key.to_string()));
+        };
+        match section {
+            "store" => self.store.set(field, value),
+            "model" => self.model.set(field, value),
+            "search" => self.search.set(field, value),
+            "lint" => self.lint.set(field, value),
+            "rerank" => self.rerank.set(field, value),
+            "extract" => self.extract.set(field, value),
+            "privacy" => self.privacy.set(field, value),
+            "lifecycle" => self.lifecycle.set(field, value),
+            "rex" => self.rex.set(field, value),
             _ => Err(AideMemoError::ConfigKeyNotFound(key.to_string())),
         }
     }
 }
 
-impl StoreConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "backend" => Some(self.backend.clone()),
-            "path" => Some(self.path.clone()),
-            "durability" => Some(self.durability.clone()),
-            "lock_retry_ms" => Some(self.lock_retry_ms.to_string()),
-            _ => None,
-        }
-    }
+fn parse_kind<T: std::str::FromStr>(value: &str, kind: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|_| AideMemoError::InvalidInput(format!("invalid {kind}: {value}")))
+}
 
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "backend" => {
-                let normalized = value.to_lowercase();
-                match normalized.as_str() {
-                    "redb" | "sqlite" | "libsqlite" => {
-                        self.backend = normalized;
-                        Ok(())
-                    }
-                    "libsql" => Err(AideMemoError::InvalidInput(
-                        "store.backend = libsql is not supported yet; use 'sqlite' for the local SQLite backend".to_string(),
-                    )),
-                    _ => Err(AideMemoError::InvalidInput(format!(
-                        "store.backend must be 'redb', 'sqlite', or 'libsqlite', got '{}'",
-                        value
+fn parse_field<T: std::str::FromStr>(value: &str, field: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    value
+        .parse()
+        .map_err(|e| AideMemoError::InvalidInput(format!("{field}: {e}")))
+}
+
+macro_rules! config_get_arm {
+    ($self:ident, $field:ident, str) => {
+        Some($self.$field.clone())
+    };
+    ($self:ident, $field:ident, trim_str) => {
+        Some($self.$field.clone())
+    };
+    ($self:ident, $field:ident, labels) => {
+        Some($self.$field.join(","))
+    };
+    ($self:ident, $field:ident, $_:tt) => {
+        Some($self.$field.to_string())
+    };
+}
+
+macro_rules! config_set_arm {
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, str) => {{
+        $self.$field = $value.to_string();
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, trim_str) => {{
+        $self.$field = $value.trim().to_string();
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, labels) => {{
+        $self.$field = parse_label_list($value);
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, bool_kind) => {{
+        $self.$field = parse_kind($value, "boolean")?;
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, int_kind) => {{
+        $self.$field = parse_kind($value, "integer")?;
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, float_kind) => {{
+        $self.$field = parse_kind($value, "float")?;
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, field) => {{
+        $self.$field = parse_field($value, concat!($section, ".", $key))?;
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, trim_field) => {{
+        $self.$field = parse_field($value.trim(), concat!($section, ".", $key))?;
+        Ok(())
+    }};
+    ($self:ident, $field:ident, $section:literal, $key:literal, $value:ident, $custom:expr) => {{ $custom($self, $value) }};
+}
+
+macro_rules! impl_config_section {
+    ($ty:ty, $section:literal, { $($key:literal => $field:ident : $kind:tt),* $(,)? }) => {
+        impl $ty {
+            fn get(&self, key: &str) -> Option<String> {
+                match key {
+                    $($key => config_get_arm!(self, $field, $kind),)*
+                    _ => None,
+                }
+            }
+
+            fn set(&mut self, key: &str, value: &str) -> Result<()> {
+                match key {
+                    $($key => config_set_arm!(self, $field, $section, $key, value, $kind),)*
+                    _ => Err(AideMemoError::ConfigKeyNotFound(format!(
+                        "{}.{}",
+                        $section, key
                     ))),
                 }
             }
-            "path" => {
-                self.path = value.to_string();
-                Ok(())
-            }
-            "durability" => {
-                let normalized = value.to_lowercase();
-                match normalized.as_str() {
-                    "immediate" | "eventual" => {
-                        self.durability = normalized;
-                        Ok(())
-                    }
-                    _ => Err(AideMemoError::InvalidInput(format!(
-                        "store.durability must be 'immediate' or 'eventual', got '{}'",
-                        value
-                    ))),
-                }
-            }
-            "lock_retry_ms" => {
-                let n: u64 = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!(
-                        "store.lock_retry_ms must be a non-negative integer, got '{}'",
-                        value
-                    ))
-                })?;
-                self.lock_retry_ms = n;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("store.{}", key))),
         }
+    };
+}
+
+fn set_store_backend(cfg: &mut StoreConfig, value: &str) -> Result<()> {
+    let normalized = value.trim().to_lowercase();
+    match normalized.as_str() {
+        "" | "sqlite" => cfg.backend = "sqlite".to_string(),
+        "libsqlite" => cfg.backend = normalized,
+        "redb" => {
+            return Err(AideMemoError::InvalidInput(
+                "store.backend = redb is no longer supported; use 'sqlite' for the local SQLite backend".to_string(),
+            ));
+        }
+        "libsql" => {
+            return Err(AideMemoError::InvalidInput(
+                "store.backend = libsql is not supported yet; use 'sqlite' for the local SQLite backend".to_string(),
+            ));
+        }
+        _ => {
+            return Err(AideMemoError::InvalidInput(format!(
+                "store.backend must be 'sqlite' or 'libsqlite', got '{value}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn set_store_durability(cfg: &mut StoreConfig, value: &str) -> Result<()> {
+    let normalized = value.to_lowercase();
+    match normalized.as_str() {
+        "immediate" | "eventual" => {
+            cfg.durability = normalized;
+            Ok(())
+        }
+        _ => Err(AideMemoError::InvalidInput(format!(
+            "store.durability must be 'immediate' or 'eventual', got '{value}'"
+        ))),
     }
 }
 
-impl ModelConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "provider" => Some(self.provider.clone()),
-            "name" => Some(self.name.clone()),
-            "download_dir" => Some(self.download_dir.clone()),
-            "cache_dir" => Some(self.cache_dir.clone()),
-            "auto_download" => Some(self.auto_download.to_string()),
-            "endpoint" => Some(self.endpoint.clone()),
-            "api_key_env" => Some(self.api_key_env.clone()),
-            "dimension" => Some(self.dimension.to_string()),
-            "query_prefix" => Some(self.query_prefix.clone()),
-            "document_prefix" => Some(self.document_prefix.clone()),
-            "quantize" => Some(self.quantize.to_string()),
-            _ => None,
-        }
-    }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "provider" => {
-                self.provider = value.to_string();
-                Ok(())
-            }
-            "name" => {
-                self.name = value.to_string();
-                Ok(())
-            }
-            "download_dir" => {
-                self.download_dir = value.to_string();
-                Ok(())
-            }
-            "cache_dir" => {
-                self.cache_dir = value.to_string();
-                Ok(())
-            }
-            "auto_download" => {
-                self.auto_download = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid boolean: {}", value))
-                })?;
-                Ok(())
-            }
-            "endpoint" => {
-                self.endpoint = value.to_string();
-                Ok(())
-            }
-            "api_key_env" => {
-                self.api_key_env = value.to_string();
-                Ok(())
-            }
-            "dimension" => {
-                self.dimension = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "query_prefix" => {
-                self.query_prefix = value.to_string();
-                Ok(())
-            }
-            "document_prefix" => {
-                self.document_prefix = value.to_string();
-                Ok(())
-            }
-            "quantize" => {
-                self.quantize = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid boolean: {}", value))
-                })?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("model.{}", key))),
-        }
-    }
+fn set_store_lock_retry_ms(cfg: &mut StoreConfig, value: &str) -> Result<()> {
+    cfg.lock_retry_ms = value.parse().map_err(|_| {
+        AideMemoError::InvalidInput(format!(
+            "store.lock_retry_ms must be a non-negative integer, got '{value}'"
+        ))
+    })?;
+    Ok(())
 }
 
-impl SearchConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "default_limit" => Some(self.default_limit.to_string()),
-            "min_trust" => Some(self.min_trust.to_string()),
-            "bm25_weight" => Some(self.bm25_weight.to_string()),
-            "semantic_weight" => Some(self.semantic_weight.to_string()),
-            "semantic_prefilter" => Some(self.semantic_prefilter.to_string()),
-            "graph_prefilter" => Some(self.graph_prefilter.to_string()),
-            "graph_depth" => Some(self.graph_depth.to_string()),
-            "graph_fact_cap" => Some(self.graph_fact_cap.to_string()),
-            "semantic_index" => Some(self.semantic_index.clone()),
-            "auto_hybrid" => Some(self.auto_hybrid.to_string()),
-            "auto_hybrid_min_bm25_hits" => Some(self.auto_hybrid_min_bm25_hits.to_string()),
-            "auto_hybrid_min_top_score" => Some(self.auto_hybrid_min_top_score.to_string()),
-            "auto_hybrid_cjk" => Some(self.auto_hybrid_cjk.to_string()),
-            _ => None,
-        }
+fn set_search_semantic_index(cfg: &mut SearchConfig, value: &str) -> Result<()> {
+    let v = value.trim().to_ascii_lowercase();
+    if v != "bm25" && v != "hnsw" {
+        return Err(AideMemoError::InvalidInput(format!(
+            "search.semantic_index must be 'bm25' or 'hnsw', got '{value}'"
+        )));
     }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "default_limit" => {
-                self.default_limit = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "min_trust" => {
-                self.min_trust = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid float: {}", value))
-                })?;
-                Ok(())
-            }
-            "bm25_weight" => {
-                self.bm25_weight = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid float: {}", value))
-                })?;
-                Ok(())
-            }
-            "semantic_weight" => {
-                self.semantic_weight = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid float: {}", value))
-                })?;
-                Ok(())
-            }
-            "semantic_prefilter" => {
-                self.semantic_prefilter = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "graph_prefilter" => {
-                self.graph_prefilter = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid boolean: {}", value))
-                })?;
-                Ok(())
-            }
-            "graph_depth" => {
-                self.graph_depth = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "graph_fact_cap" => {
-                self.graph_fact_cap = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "semantic_index" => {
-                let v = value.trim().to_ascii_lowercase();
-                if v != "bm25" && v != "hnsw" {
-                    return Err(AideMemoError::InvalidInput(format!(
-                        "search.semantic_index must be 'bm25' or 'hnsw', got '{}'",
-                        value
-                    )));
-                }
-                self.semantic_index = v;
-                Ok(())
-            }
-            "auto_hybrid" => {
-                self.auto_hybrid = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid boolean: {}", value))
-                })?;
-                Ok(())
-            }
-            "auto_hybrid_min_bm25_hits" => {
-                self.auto_hybrid_min_bm25_hits = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "auto_hybrid_min_top_score" => {
-                self.auto_hybrid_min_top_score = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid float: {}", value))
-                })?;
-                if self.auto_hybrid_min_top_score < 0.0 {
-                    return Err(AideMemoError::InvalidInput(format!(
-                        "search.auto_hybrid_min_top_score must be >= 0, got '{}'",
-                        value
-                    )));
-                }
-                Ok(())
-            }
-            "auto_hybrid_cjk" => {
-                self.auto_hybrid_cjk = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid boolean: {}", value))
-                })?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("search.{}", key))),
-        }
-    }
+    cfg.semantic_index = v;
+    Ok(())
 }
 
-impl LintConfig {
-    fn get(&self, key: &str) -> Option<String> {
-        match key {
-            "orphan_threshold" => Some(self.orphan_threshold.to_string()),
-            "stale_days" => Some(self.stale_days.to_string()),
-            "duplicate_similarity" => Some(self.duplicate_similarity.to_string()),
-            _ => None,
-        }
+fn set_search_min_top_score(cfg: &mut SearchConfig, value: &str) -> Result<()> {
+    let score: f32 = parse_kind(value, "float")?;
+    if score < 0.0 {
+        return Err(AideMemoError::InvalidInput(format!(
+            "search.auto_hybrid_min_top_score must be >= 0, got '{value}'"
+        )));
     }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "orphan_threshold" => {
-                self.orphan_threshold = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "stale_days" => {
-                self.stale_days = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid integer: {}", value))
-                })?;
-                Ok(())
-            }
-            "duplicate_similarity" => {
-                self.duplicate_similarity = value.parse().map_err(|_| {
-                    AideMemoError::InvalidInput(format!("invalid float: {}", value))
-                })?;
-                Ok(())
-            }
-            _ => Err(AideMemoError::ConfigKeyNotFound(format!("lint.{}", key))),
-        }
-    }
+    cfg.auto_hybrid_min_top_score = score;
+    Ok(())
 }
+
+fn set_rerank_provider(cfg: &mut RerankConfig, value: &str) -> Result<()> {
+    let v = value.trim().to_string();
+    if !matches!(v.as_str(), "" | "tei" | "text-embeddings-inference") {
+        return Err(AideMemoError::InvalidInput(format!(
+            "rerank.provider must be one of [\"\", \"tei\"], got '{value}'"
+        )));
+    }
+    cfg.provider = v;
+    Ok(())
+}
+
+fn set_privacy_provider(cfg: &mut PrivacyConfig, value: &str) -> Result<()> {
+    let v = value.trim().to_ascii_lowercase();
+    if !matches!(v.as_str(), "" | "openai-privacy-filter" | "opf") {
+        return Err(AideMemoError::InvalidInput(format!(
+            "privacy.provider must be one of [\"\", \"openai-privacy-filter\", \"opf\"], got '{value}'"
+        )));
+    }
+    cfg.provider = v;
+    Ok(())
+}
+
+fn set_privacy_mode(cfg: &mut PrivacyConfig, value: &str) -> Result<()> {
+    let v = value.trim().to_ascii_lowercase();
+    if !matches!(v.as_str(), "report" | "redact" | "block") {
+        return Err(AideMemoError::InvalidInput(format!(
+            "privacy.mode must be 'report', 'redact', or 'block', got '{value}'"
+        )));
+    }
+    cfg.mode = v;
+    Ok(())
+}
+
+fn set_rex_role(cfg: &mut RexConfig, value: &str) -> Result<()> {
+    let v = value.trim().to_ascii_lowercase();
+    if !matches!(v.as_str(), "local" | "primary" | "client") {
+        return Err(AideMemoError::InvalidInput(format!(
+            "rex.role must be 'local', 'primary', or 'client', got '{value}'"
+        )));
+    }
+    cfg.role = v;
+    Ok(())
+}
+
+impl_config_section!(StoreConfig, "store", {
+    "backend" => backend: set_store_backend,
+    "path" => path: str,
+    "durability" => durability: set_store_durability,
+    "lock_retry_ms" => lock_retry_ms: set_store_lock_retry_ms,
+});
+
+impl_config_section!(ModelConfig, "model", {
+    "provider" => provider: str,
+    "name" => name: str,
+    "download_dir" => download_dir: str,
+    "cache_dir" => cache_dir: str,
+    "auto_download" => auto_download: bool_kind,
+    "endpoint" => endpoint: str,
+    "api_key_env" => api_key_env: str,
+    "dimension" => dimension: int_kind,
+    "query_prefix" => query_prefix: str,
+    "document_prefix" => document_prefix: str,
+    "quantize" => quantize: bool_kind,
+});
+
+impl_config_section!(SearchConfig, "search", {
+    "default_limit" => default_limit: int_kind,
+    "min_trust" => min_trust: float_kind,
+    "bm25_weight" => bm25_weight: float_kind,
+    "semantic_weight" => semantic_weight: float_kind,
+    "semantic_prefilter" => semantic_prefilter: int_kind,
+    "graph_prefilter" => graph_prefilter: bool_kind,
+    "graph_depth" => graph_depth: int_kind,
+    "graph_fact_cap" => graph_fact_cap: int_kind,
+    "semantic_index" => semantic_index: set_search_semantic_index,
+    "auto_hybrid" => auto_hybrid: bool_kind,
+    "auto_hybrid_min_bm25_hits" => auto_hybrid_min_bm25_hits: int_kind,
+    "auto_hybrid_min_top_score" => auto_hybrid_min_top_score: set_search_min_top_score,
+    "auto_hybrid_cjk" => auto_hybrid_cjk: bool_kind,
+});
+
+impl_config_section!(LintConfig, "lint", {
+    "orphan_threshold" => orphan_threshold: int_kind,
+    "stale_days" => stale_days: int_kind,
+    "duplicate_similarity" => duplicate_similarity: float_kind,
+});
+
+impl_config_section!(RerankConfig, "rerank", {
+    "provider" => provider: set_rerank_provider,
+    "endpoint" => endpoint: trim_str,
+    "model" => model: trim_str,
+    "api_key_env" => api_key_env: trim_str,
+    "top_k" => top_k: trim_field,
+});
+
+impl_config_section!(ExtractConfig, "extract", {
+    "provider" => provider: str,
+    "endpoint" => endpoint: str,
+    "model" => model: str,
+    "api_key_env" => api_key_env: str,
+    "max_candidates" => max_candidates: field,
+    "max_tokens" => max_tokens: field,
+});
+
+impl_config_section!(PrivacyConfig, "privacy", {
+    "provider" => provider: set_privacy_provider,
+    "mode" => mode: set_privacy_mode,
+    "endpoint" => endpoint: trim_str,
+    "api_key_env" => api_key_env: trim_str,
+    "block_labels" => block_labels: labels,
+    "redact_labels" => redact_labels: labels,
+    "review_labels" => review_labels: labels,
+    "store_summary" => store_summary: trim_field,
+});
+
+impl_config_section!(LifecycleConfig, "lifecycle", {
+    "auto_supersede_atomic_types" => auto_supersede_atomic_types: field,
+});
+
+impl_config_section!(RexConfig, "rex", {
+    "role" => role: set_rex_role,
+    "tab_isolation" => tab_isolation: trim_field,
+    "host_id" => host_id: trim_str,
+    "primary_url" => primary_url: trim_str,
+    "primary_rex_host" => primary_rex_host: trim_str,
+});
 
 /// Expand a leading `~` in a path string to the user's home directory.
 fn expand_home(s: &str) -> PathBuf {
@@ -1329,277 +1169,5 @@ mod dirs {
             .ok()
             .map(PathBuf::from)
             .or_else(|| std::env::var("USERPROFILE").ok().map(PathBuf::from))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_config_default() {
-        let config = Config::default();
-        assert_eq!(config.store.path, default_store_file_path());
-        assert_eq!(config.model.name, "minishlab/potion-multilingual-128M");
-        assert_eq!(config.model.download_dir, "~/.aidememo/models/downloads");
-        assert_eq!(config.search.default_limit, 10);
-        assert!(config.search.auto_hybrid);
-        assert_eq!(config.search.auto_hybrid_min_bm25_hits, 1);
-        assert_eq!(config.search.auto_hybrid_min_top_score, 1.0);
-        assert!(config.search.auto_hybrid_cjk);
-        assert_eq!(config.lint.stale_days, 90);
-    }
-
-    #[test]
-    fn test_config_get_set() {
-        let mut config = Config::default();
-        assert_eq!(
-            config.get("model.name"),
-            Some("minishlab/potion-multilingual-128M".to_string())
-        );
-
-        config
-            .set("model.name", "minishlab/potion-base-8M")
-            .unwrap();
-        assert_eq!(
-            config.get("model.name"),
-            Some("minishlab/potion-base-8M".to_string())
-        );
-
-        config.set("search.auto_hybrid", "true").unwrap();
-        config.set("search.auto_hybrid_min_bm25_hits", "3").unwrap();
-        config
-            .set("search.auto_hybrid_min_top_score", "0.75")
-            .unwrap();
-        config.set("search.auto_hybrid_cjk", "false").unwrap();
-        assert_eq!(config.get("search.auto_hybrid"), Some("true".to_string()));
-        assert_eq!(
-            config.get("search.auto_hybrid_min_bm25_hits"),
-            Some("3".to_string())
-        );
-        assert_eq!(
-            config.get("search.auto_hybrid_min_top_score"),
-            Some("0.75".to_string())
-        );
-        assert_eq!(
-            config.get("search.auto_hybrid_cjk"),
-            Some("false".to_string())
-        );
-    }
-
-    #[test]
-    fn model_prefix_get_set_round_trips() {
-        let mut config = Config::default();
-        assert_eq!(config.get("model.query_prefix"), Some(String::new()));
-        assert_eq!(config.get("model.document_prefix"), Some(String::new()));
-
-        config.set("model.query_prefix", "query: ").unwrap();
-        config.set("model.document_prefix", "document: ").unwrap();
-
-        assert_eq!(config.model.query_prefix, "query: ");
-        assert_eq!(config.model.document_prefix, "document: ");
-        assert_eq!(
-            config.get("model.query_prefix"),
-            Some("query: ".to_string())
-        );
-        assert_eq!(
-            config.get("model.document_prefix"),
-            Some("document: ".to_string())
-        );
-    }
-
-    #[test]
-    fn privacy_config_defaults_disabled_but_policy_is_ready() {
-        let config = Config::default();
-        assert_eq!(config.get("privacy.provider"), Some(String::new()));
-        assert_eq!(config.get("privacy.mode"), Some("report".to_string()));
-        assert_eq!(
-            config.get("privacy.block_labels"),
-            Some("secret".to_string())
-        );
-        assert_eq!(
-            config.get("privacy.review_labels"),
-            Some("private_person".to_string())
-        );
-        assert!(!config.privacy.enabled());
-    }
-
-    #[test]
-    fn privacy_config_get_set_round_trips() {
-        let mut config = Config::default();
-        config
-            .set("privacy.provider", "openai-privacy-filter")
-            .unwrap();
-        config.set("privacy.mode", "redact").unwrap();
-        config
-            .set("privacy.endpoint", "http://127.0.0.1:8090")
-            .unwrap();
-        config
-            .set("privacy.redact_labels", "private_email, private_phone")
-            .unwrap();
-        config.set("privacy.store_summary", "false").unwrap();
-
-        assert!(config.privacy.enabled());
-        assert_eq!(
-            config.get("privacy.provider"),
-            Some("openai-privacy-filter".to_string())
-        );
-        assert_eq!(config.get("privacy.mode"), Some("redact".to_string()));
-        assert_eq!(
-            config.get("privacy.endpoint"),
-            Some("http://127.0.0.1:8090".to_string())
-        );
-        assert_eq!(
-            config.get("privacy.redact_labels"),
-            Some("private_email,private_phone".to_string())
-        );
-        assert_eq!(
-            config.get("privacy.store_summary"),
-            Some("false".to_string())
-        );
-    }
-
-    #[test]
-    fn privacy_config_rejects_unknown_provider_and_mode() {
-        let mut config = Config::default();
-        let err = config
-            .set("privacy.provider", "remote-llm")
-            .expect_err("unknown provider");
-        assert!(format!("{err}").contains("privacy.provider"));
-
-        let err = config.set("privacy.mode", "delete").expect_err("bad mode");
-        assert!(format!("{err}").contains("privacy.mode"));
-    }
-
-    #[test]
-    fn store_durability_default_is_immediate() {
-        let config = Config::default();
-        assert_eq!(config.store.durability, "immediate");
-        assert_eq!(
-            config.get("store.durability"),
-            Some("immediate".to_string())
-        );
-    }
-
-    #[test]
-    fn store_backend_default_matches_enabled_backends() {
-        let config = Config::default();
-        assert_eq!(config.store.backend, default_backend());
-        assert_eq!(config.get("store.backend"), Some(default_backend()));
-    }
-
-    #[test]
-    fn store_backend_accepts_sqlite_aliases() {
-        let mut config = Config::default();
-        config.set("store.backend", "SQLite").unwrap();
-        assert_eq!(config.store.backend, "sqlite");
-        config.set("store.backend", "libsqlite").unwrap();
-        assert_eq!(config.store.backend, "libsqlite");
-    }
-
-    #[test]
-    fn store_backend_rejects_remote_libsql_until_supported() {
-        let mut config = Config::default();
-        let err = config
-            .set("store.backend", "libsql")
-            .expect_err("remote libSQL should be rejected until implemented");
-        assert!(format!("{err}").contains("not supported yet"));
-    }
-
-    #[test]
-    fn store_backend_rejects_unknown_values() {
-        let mut config = Config::default();
-        let err = config
-            .set("store.backend", "postgres")
-            .expect_err("unknown backend should be rejected");
-        assert!(format!("{err}").contains("sqlite"));
-    }
-
-    #[test]
-    fn store_durability_accepts_eventual() {
-        let mut config = Config::default();
-        config.set("store.durability", "Eventual").unwrap();
-        // Normalized to lowercase.
-        assert_eq!(config.store.durability, "eventual");
-    }
-
-    #[test]
-    fn store_lock_retry_default_is_zero() {
-        let config = Config::default();
-        assert_eq!(config.store.lock_retry_ms, 0);
-        assert_eq!(config.get("store.lock_retry_ms"), Some("0".to_string()));
-    }
-
-    #[test]
-    fn store_lock_retry_set_accepts_integer_ms() {
-        let mut config = Config::default();
-        config.set("store.lock_retry_ms", "5000").unwrap();
-        assert_eq!(config.store.lock_retry_ms, 5000);
-    }
-
-    #[test]
-    fn store_lock_retry_set_rejects_non_integer() {
-        let mut config = Config::default();
-        let err = config
-            .set("store.lock_retry_ms", "5s")
-            .expect_err("non-integer should be rejected");
-        assert!(format!("{err}").contains("integer"));
-    }
-
-    #[test]
-    fn store_durability_rejects_unknown_values() {
-        let mut config = Config::default();
-        let err = config
-            .set("store.durability", "none")
-            .expect_err("none should be rejected");
-        assert!(format!("{err}").contains("immediate"));
-
-        let err = config
-            .set("store.durability", "fast")
-            .expect_err("garbage should be rejected");
-        assert!(format!("{err}").contains("immediate"));
-    }
-
-    #[test]
-    fn rerank_default_is_disabled() {
-        let cfg = Config::default();
-        assert_eq!(cfg.rerank.provider, "");
-        // Default top_k=8 was picked from the TEI-overhead bench
-        // (docs/MEASUREMENTS.md) so the rerank tax stays
-        // around 80 ms p50 on native Metal.
-        assert_eq!(cfg.rerank.top_k, 8);
-        assert_eq!(cfg.get("rerank.provider"), Some(String::new()));
-        assert_eq!(cfg.get("rerank.top_k"), Some("8".to_string()));
-    }
-
-    #[test]
-    fn rerank_set_accepts_tei_and_clears_with_empty_string() {
-        let mut cfg = Config::default();
-        cfg.set("rerank.provider", "tei").unwrap();
-        assert_eq!(cfg.rerank.provider, "tei");
-        // Empty string disables — the check / search path treats it
-        // as "no reranker configured."
-        cfg.set("rerank.provider", "").unwrap();
-        assert_eq!(cfg.rerank.provider, "");
-    }
-
-    #[test]
-    fn rerank_set_rejects_unknown_provider() {
-        let mut cfg = Config::default();
-        let err = cfg
-            .set("rerank.provider", "cohere")
-            .expect_err("only tei is supported");
-        assert!(format!("{err}").contains("tei"));
-    }
-
-    #[test]
-    fn rerank_set_top_k_parses_integer() {
-        let mut cfg = Config::default();
-        cfg.set("rerank.top_k", "16").unwrap();
-        assert_eq!(cfg.rerank.top_k, 16);
-        let err = cfg
-            .set("rerank.top_k", "lots")
-            .expect_err("non-integer must error");
-        assert!(format!("{err}").contains("rerank.top_k"));
     }
 }

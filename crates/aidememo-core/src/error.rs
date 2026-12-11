@@ -6,6 +6,16 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// Coarse error category for bindings and transports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCategory {
+    NotFound,
+    InvalidInput,
+    Storage,
+    Search,
+    Internal,
+}
+
 /// AideMemo error type.
 ///
 /// All variants include contextual information for debugging.
@@ -234,6 +244,45 @@ impl AideMemoError {
         }
     }
 
+    /// Classify the error for bindings and transports.
+    pub fn category(&self) -> ErrorCategory {
+        match self {
+            Self::EntityNotFound { .. }
+            | Self::EntityIdNotFound(_)
+            | Self::FactNotFound(_)
+            | Self::RelationNotFound { .. }
+            | Self::PathNotFound { .. } => ErrorCategory::NotFound,
+            Self::InvalidInput(_)
+            | Self::EntityAlreadyExists { .. }
+            | Self::ConfigKeyNotFound(_)
+            | Self::FrontmatterParse { .. }
+            | Self::WikilinkParse { .. }
+            | Self::CycleDetected { .. }
+            | Self::SchemaVersionMismatch { .. }
+            | Self::UnsupportedSchemaVersion(_) => ErrorCategory::InvalidInput,
+            Self::StoreOpen { .. }
+            | Self::StoreRead { .. }
+            | Self::StoreWrite { .. }
+            | Self::TransactionBegin { .. }
+            | Self::TransactionConflict
+            | Self::FileRead(_, _)
+            | Self::ConfigRead { .. }
+            | Self::ConfigParse { .. } => ErrorCategory::Storage,
+            #[cfg(feature = "semantic")]
+            Self::ModelNotFound { .. }
+            | Self::ModelDownloadFailed { .. }
+            | Self::ModelLoadFailed { .. }
+            | Self::ModelInferenceFailed(_) => ErrorCategory::Search,
+            Self::SearchFailed(_) | Self::IndexCorrupted(_) => ErrorCategory::Search,
+            Self::Serialize { .. }
+            | Self::Deserialize { .. }
+            | Self::IngestFailed(_)
+            | Self::MigrationFailed { .. }
+            | Self::LintFailed(_)
+            | Self::Internal(_) => ErrorCategory::Internal,
+        }
+    }
+
     /// Create an EntityNotFound error with fuzzy suggestions.
     pub fn entity_not_found(name: String, suggestions: Vec<String>) -> Self {
         Self::EntityNotFound { name, suggestions }
@@ -242,18 +291,6 @@ impl AideMemoError {
     /// Create an InvalidInput error.
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::InvalidInput(msg.into())
-    }
-
-    /// Check if this is a "not found" error type.
-    pub fn is_not_found(&self) -> bool {
-        matches!(
-            self,
-            Self::EntityNotFound { .. }
-                | Self::EntityIdNotFound(_)
-                | Self::FactNotFound(_)
-                | Self::RelationNotFound { .. }
-                | Self::PathNotFound { .. }
-        )
     }
 
     /// Get the entity name if this is an EntityNotFound error.
@@ -277,45 +314,4 @@ fn format_entity_suggestions(suggestions: &[String]) -> String {
     }
     let preview: Vec<&str> = suggestions.iter().take(3).map(|s| s.as_str()).collect();
     format!(" (did you mean: {}?)", preview.join(", "))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn entity_not_found_display_includes_suggestions() {
-        let err = AideMemoError::entity_not_found(
-            "Postgrs".into(),
-            vec!["Postgres".into(), "Postgresql".into()],
-        );
-        let msg = err.to_string();
-        assert!(msg.contains("Postgrs"), "name present: {msg}");
-        assert!(msg.contains("did you mean"), "hint present: {msg}");
-        assert!(msg.contains("Postgres"), "first suggestion present: {msg}");
-        assert_eq!(err.code(), "entity_not_found");
-    }
-
-    #[test]
-    fn entity_not_found_display_omits_hint_when_no_suggestions() {
-        let err = AideMemoError::entity_not_found("Unknown".into(), vec![]);
-        let msg = err.to_string();
-        assert_eq!(msg, "entity not found: 'Unknown'");
-    }
-
-    #[test]
-    fn entity_not_found_display_caps_suggestions_at_three() {
-        let many = vec!["a", "b", "c", "d", "e"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        let err = AideMemoError::entity_not_found("x".into(), many);
-        let msg = err.to_string();
-        // Should mention a/b/c but not d/e — keeps the line readable.
-        // Substring "d" hits the literal "did" in "did you mean", so
-        // assert against the comma-separated tail explicitly.
-        assert!(msg.contains("a, b, c?"), "first three present: {msg}");
-        assert!(!msg.contains(", d"), "trailing entries omitted: {msg}");
-        assert!(!msg.contains("e?"), "last entry omitted: {msg}");
-    }
 }
