@@ -1,10 +1,10 @@
 name: Rust crates publish
 
+# Trusted Publishing (crates.io) accepts push / release / workflow_dispatch only.
+# Do not reintroduce workflow_run or workflow_call for the OIDC publish job —
+# crates.io rejects workflow_run, and workflow_call inherits the caller's
+# event_name. auto-release.yml dispatches this workflow after cutting a tag.
 on:
-  workflow_run:
-    workflows: ["auto tag and release"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -37,7 +37,6 @@ jobs:
     name: resolve release target
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       should_run: ${{ steps.resolve.outputs.should_run }}
@@ -55,7 +54,6 @@ jobs:
       - id: resolve
         name: check release state and crates.io versions
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           GH_TOKEN: ${{ github.token }}
@@ -69,24 +67,22 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            write_outputs "$INPUT_VERSION" "true" "$INPUT_PUBLISH"
+          VERSION="$INPUT_VERSION"
+          TAG="v${VERSION}"
+
+          if [[ "$INPUT_PUBLISH" != "true" ]]; then
+            write_outputs "$VERSION" "true" "false"
             exit 0
           fi
 
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
-          TAG="v${VERSION}"
-
           if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            echo "Tag ${TAG} does not exist; skipping crates.io publish."
-            write_outputs "$VERSION" "false" "false"
-            exit 0
+            echo "Tag ${TAG} does not exist; refusing live crates.io publish." >&2
+            exit 1
           fi
 
           if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release ${TAG} is not published yet; skipping crates.io publish."
-            write_outputs "$VERSION" "false" "false"
-            exit 0
+            echo "GitHub Release ${TAG} is not published yet; refusing live crates.io publish." >&2
+            exit 1
           fi
 
           core_code="$(curl --silent --output /dev/null --write-out '%{http_code}' \

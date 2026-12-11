@@ -62,16 +62,40 @@ npm trusted publisher:
 5. `aidememo-napi-linux-x64-gnu`
 6. `aidememo-napi-win32-x64-msvc`
 
-npm 패키지 6개에는 모두 GitHub Actions trusted publisher가 등록되어 있습니다.
+패키지마다 첫 OIDC 배포 전에(또는 pending trusted-publisher 설정이 만료된
+경우) npmjs.com에서 다음을 수행합니다.
+
+1. 소유자/유지관리자로 로그인한 뒤
+   `https://www.npmjs.com/package/<name>/access`(또는 패키지
+   **Settings → Trusted Publisher**)를 엽니다.
+2. **Trusted Publisher**에서 **GitHub Actions**를 선택합니다.
+3. **Organization or user** = `taeyun16`, **Repository** = `aidememo`,
+   **Workflow filename** = `aidememo-napi-publish.yml`(파일명만),
+   **Environment name** = `npm-publish`로 설정합니다.
+4. 해당 trusted publisher에 직접 `npm publish`를 허용합니다(의도적으로
+   staged publish만 쓸 경우는 제외). 저장합니다.
+5. 그 워크플로에서 **2일 이내**에 OIDC 배포를 성공시킵니다. 새로 만든
+   trusted-publisher 설정은 이 기간 안에 성공 배포로 검증되지 않으면
+   만료됩니다. 만료되면 항목을 삭제하고 다시 만든 뒤 재시도합니다.
+6. OIDC가 동작한 뒤에는 선택적으로 **Publishing access**를 **Require
+   two-factor authentication and disallow tokens**로 바꿔 Trusted Publishing
+   (및 대화형 2FA)만 배포할 수 있게 합니다.
+
 Workflow는 GitHub-hosted native runner에서 platform 패키지 5개를 빌드하고 모든
-platform job 성공 후 root wrapper를 배포합니다. 인증에는 OIDC만 사용합니다.
-`NPM_TOKEN`을 추가하거나 token bootstrap 경로를 다시 도입하지 않습니다. 공개
-repository 릴리스에는 trusted publishing 기반 npm provenance도 생성됩니다.
+platform job 성공 후 root wrapper를 배포합니다. 인증에는 OIDC만 사용합니다
+(`id-token: write`, npm CLI ≥ 11.5.1, Node 24,
+`package-manager-cache: false`). `NPM_TOKEN`을 추가하거나 token bootstrap
+경로를 다시 도입하지 않습니다. 공개 repository 릴리스에는 trusted publishing
+기반 npm provenance도 생성됩니다. `npm publish`의 권한처럼 보이는
+`404 Not Found`는 보통 trusted-publisher 필드가 run identity와 맞지 않거나,
+설정이 만료되었거나, npm이 빈 classic credential로 fallback한 경우입니다.
 
 Rust 크레이트는 `.github/workflows/crates-publish.yml`과 `crates-publish`
-environment, crates.io OIDC trusted publisher를 통해 배포합니다. 최초 릴리스만
-운영자 머신에서 bootstrap했으며 일반 릴리스에서는 repository
-`CARGO_REGISTRY_TOKEN` secret을 사용하지 않습니다.
+environment, crates.io OIDC trusted publisher를 통해 배포합니다. 각
+크레이트의 trusted publisher는 workflow 파일명 `crates-publish.yml`과
+environment `crates-publish`로 등록합니다(허용 trigger는 `push`, `release`,
+`workflow_dispatch`뿐). 최초 릴리스만 운영자 머신에서 bootstrap했으며 일반
+릴리스에서는 repository `CARGO_REGISTRY_TOKEN` secret을 사용하지 않습니다.
 
 `OPENAI_API_KEY` 같은 선택형 런타임 key는 로컬 기능
 (`aidememo extract --llm`)에 사용하며 릴리스 secret이 아닙니다.
@@ -186,16 +210,29 @@ python3 scripts/cut-release.py minor   # 또는 patch | major | X.Y.Z
 2. 이어서 `.github/workflows/cli-release-assets.yml`을 `workflow_call`로 호출해
    네이티브 CLI 아카이브 4종과 `SHA256SUMS`를 빌드하고 GitHub Release에
    첨부합니다.
-3. `.github/workflows/auto-release.yml`이 성공하면 5개 OIDC trusted-publisher
-   워크플로(`.github/workflows/crates-publish.yml`,
+3. 이어서 `gh workflow run`으로 5개 OIDC trusted-publisher 워크플로
+   (`.github/workflows/crates-publish.yml`,
    `.github/workflows/aidememo-python-publish.yml`,
-   `.github/workflows/aidememo-agent-sdk-publish.yml` ->
+   `.github/workflows/aidememo-agent-sdk-publish.yml`,
    `.github/workflows/hermes-aidememo-publish.yml`,
-   `.github/workflows/aidememo-napi-publish.yml`)가 `main`의 `workflow_run`으로
-   자동 실행되어 이미 레지스트리에 존재하는 버전은 건너뛰고 새 릴리스를 의존
-   순서대로 배포합니다.
+   `.github/workflows/aidememo-napi-publish.yml`)를 정확한 버전과 live-publish
+   input으로 dispatch합니다. 각 publisher는 이미 레지스트리에 있는 버전을
+   건너뜁니다. `hermes-aidememo`는 `aidememo-agent-sdk`가 PyPI에 보일 때까지
+   polling하므로 병렬 dispatch에서도 의존 순서를 유지합니다.
 4. 이미 `v<version>` 태그가 존재하는 일반 PR 병합에서는 아무 작업 없이 즉시
    종료합니다.
+
+`workflow_run` / tag `push` / `release` 이벤트 대신 `workflow_dispatch`를 쓰는
+이유:
+
+- `GITHUB_TOKEN`으로 만든 tag/GitHub Release는 sibling `push` / `release`
+  워크플로를 다시 트리거하지 않으므로, auto-release가 publisher를
+  `gh workflow run`으로 명시적으로 dispatch해야 합니다.
+- crates.io Trusted Publishing은 `workflow_run` event trigger를 거부합니다.
+  reusable `workflow_call` publisher는 caller의 `event_name`을 상속하므로,
+  OIDC publish job은 독립 `workflow_dispatch` 워크플로여야 합니다.
+- 모든 레지스트리 publisher를 같은 허용 trigger 집합(`push`, `release`,
+  `workflow_dispatch`)에 맞춰 Trusted Publishing을 일관되게 유지합니다.
 
 정식 소스 릴리스 tag는 `v<version>`이며 첫 공개 릴리스는 `v0.1.0`을
 사용합니다. 수동 bootstrap 또는 폴백 태깅 역시 배포할 정확한 commit에서 원격
@@ -208,8 +245,9 @@ git push origin v0.1.0
 
 `aidememo-python-v0.1.0`, `aidememo-napi-v0.1.0` 같은 패키지별 tag는 선택형
 artifact 또는 dry-run trigger입니다. 정식 `v0.1.0` 소스 tag를 대체하지
-않습니다. 자동 OIDC 배포는 `main`의 `workflow_run`으로 실행되며, 모든 배포
-워크플로에서 수동 `workflow_dispatch` dry-run과 재실행도 계속 지원합니다.
+않습니다. 태그가 생긴 뒤에는 각 publisher의 `workflow_dispatch` input(정확한
+`version`, live 재시도만 `dry_run=false` / `publish=true`)으로 dry-run과
+재실행을 수행합니다.
 
 기존 릴리스의 자산을 다시 만들거나 백필하려면 **CLI release assets**를 해당
 정확한 tag(예: `v0.1.0`)로 실행합니다. 모든 행렬 빌드가 통과한 뒤에만 업로드가
@@ -243,6 +281,12 @@ Composition 패키지보다 네이티브 바인딩을 먼저 배포합니다.
 1. `aidememo-python`
 2. `aidememo-agent-sdk`
 3. `hermes-aidememo`
+
+`aidememo-python` Linux wheel은 반드시 **manylinux**여야 합니다(이 저장소는
+`PyO3/maturin-action`으로 `manylinux_2_34` 사용). 최신 `ubuntu-latest`에서
+호스트 빌드하면 PyPI가 거부하는 `linux_x86_64`가 나옵니다. publish와
+publish-dry-run 워크플로가 같은 manylinux 빌드를 공유하며, 로컬 dry-run
+스크립트는 Linux에서 같은 `manylinux_2_34` Docker 이미지를 사용합니다.
 
 로컬 Python payload 검사:
 

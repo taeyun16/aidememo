@@ -66,16 +66,41 @@ Register each npm package with GitHub owner/repo `taeyun16/aidememo`, workflow
 5. `aidememo-napi-linux-x64-gnu`
 6. `aidememo-napi-win32-x64-msvc`
 
-All six npm packages now have GitHub Actions trusted publishers. The workflow
-builds the five platform packages on native GitHub-hosted runners and publishes
-the root wrapper only after every platform job succeeds. It authenticates only
-through OIDC; do not add an `NPM_TOKEN` or reintroduce a token bootstrap path.
-Public-repository releases also receive npm provenance from trusted publishing.
+Exact npmjs.com steps (required before the first successful OIDC publish for
+each package, and again if a pending trusted-publisher config expires):
+
+1. Open `https://www.npmjs.com/package/<name>/access` (or the package
+   **Settings → Trusted Publisher** UI) while signed in as an owner/maintainer.
+2. Under **Trusted Publisher**, choose **GitHub Actions**.
+3. Set **Organization or user** = `taeyun16`, **Repository** = `aidememo`,
+   **Workflow filename** = `aidememo-napi-publish.yml` (filename only),
+   **Environment name** = `npm-publish`.
+4. Allow direct `npm publish` for that trusted publisher (or staged publish if
+   you intentionally use staging). Save.
+5. Complete a successful OIDC publish from that workflow within **2 days**. A
+   newly created trusted-publisher configuration expires if it is not validated
+   by a successful publish in that window; delete the expired entry and recreate
+   it before retrying.
+6. After OIDC works, optionally set **Publishing access** to **Require
+   two-factor authentication and disallow tokens** so only Trusted Publishing
+   (and interactive 2FA) can publish.
+
+The workflow builds the five platform packages on native GitHub-hosted runners
+and publishes the root wrapper only after every platform job succeeds. It
+authenticates only through OIDC (`id-token: write`, npm CLI ≥ 11.5.1, Node 24,
+`package-manager-cache: false`); do not add an `NPM_TOKEN` or reintroduce a
+token bootstrap path. Public-repository releases also receive npm provenance
+from trusted publishing. A permission-shaped `404 Not Found` on
+`npm publish` usually means the trusted-publisher fields do not match the run
+identity, the config expired, or npm fell back to empty classic credentials.
 
 Rust crates publish through `.github/workflows/crates-publish.yml` with the
-`crates-publish` environment and crates.io OIDC trusted publishers. The first
-release was bootstrapped from an operator machine; normal releases do not use a
-repository `CARGO_REGISTRY_TOKEN` secret.
+`crates-publish` environment and crates.io OIDC trusted publishers. Register
+each crate's trusted publisher against workflow filename
+`crates-publish.yml` and environment `crates-publish` (accepted triggers are
+`push`, `release`, and `workflow_dispatch` only). The first release was
+bootstrapped from an operator machine; normal releases do not use a repository
+`CARGO_REGISTRY_TOKEN` secret.
 
 Optional runtime keys such as `OPENAI_API_KEY` are for local feature use
 (`aidememo extract --llm`) and are not release secrets.
@@ -191,16 +216,29 @@ Once the release PR passes remote CI and merges to `main`,
 2. It then invokes `.github/workflows/cli-release-assets.yml` via `workflow_call`
    to build the four native CLI archives plus `SHA256SUMS` and attach them to
    the GitHub Release.
-3. Once `.github/workflows/auto-release.yml` succeeds, the five OIDC trusted
-   publisher workflows (`.github/workflows/crates-publish.yml`,
+3. It then runs `gh workflow run` to dispatch the five OIDC trusted-publisher
+   workflows (`.github/workflows/crates-publish.yml`,
    `.github/workflows/aidememo-python-publish.yml`,
-   `.github/workflows/aidememo-agent-sdk-publish.yml` ->
+   `.github/workflows/aidememo-agent-sdk-publish.yml`,
    `.github/workflows/hermes-aidememo-publish.yml`, and
-   `.github/workflows/aidememo-napi-publish.yml`) trigger automatically via
-   `workflow_run` on `main`, skip versions already present on each registry, and
-   publish the new release version in dependency order.
+   `.github/workflows/aidememo-napi-publish.yml`) with the exact version and
+   live-publish inputs. Each publisher skips versions already present on its
+   registry. `hermes-aidememo` still polls until `aidememo-agent-sdk` is visible
+   on PyPI so dependency order holds when the dispatches run in parallel.
 4. On normal non-release merges where `v<version>` already exists, the job exits
    immediately as a no-op.
+
+Why `workflow_dispatch` instead of `workflow_run` / `push` tags / `release`
+events:
+
+- Tags and GitHub Releases created with `GITHUB_TOKEN` do **not** retrigger
+  sibling `push` / `release` workflows, so auto-release must dispatch publishers
+  explicitly (`gh workflow run`).
+- crates.io Trusted Publishing rejects the `workflow_run` event trigger. A
+  reusable `workflow_call` publisher would inherit the caller's `event_name`, so
+  OIDC publish jobs must be standalone `workflow_dispatch` workflows.
+- Keep every registry publisher on the same accepted trigger set (`push`,
+  `release`, or `workflow_dispatch`) so Trusted Publishing stays consistent.
 
 The canonical source release tag is `v<version>`, so the first public release
 uses `v0.1.0`. Manual bootstrap or fallback tagging follows the same contract
@@ -213,9 +251,9 @@ git push origin v0.1.0
 
 Package-specific tags such as `aidememo-python-v0.1.0` and
 `aidememo-napi-v0.1.0` are optional artifact or dry-run triggers. They do not
-replace the canonical `v0.1.0` source tag. Automated OIDC publishes run via
-`workflow_run` on `main`, while manual `workflow_dispatch` dry-runs and retries
-remain available on every publish workflow.
+replace the canonical `v0.1.0` source tag. After a tag exists, retry or dry-run
+any publisher with its `workflow_dispatch` inputs (exact `version`, and
+`dry_run=false` / `publish=true` only for a live retry).
 
 To rebuild or backfill assets for an existing release, dispatch **CLI release
 assets** with its exact tag, for example `v0.1.0`. Uploads use `--clobber`, so a
@@ -249,6 +287,12 @@ Publish native bindings before composition packages:
 1. `aidememo-python`
 2. `aidememo-agent-sdk`
 3. `hermes-aidememo`
+
+`aidememo-python` Linux wheels must be **manylinux** (this repo uses
+`manylinux_2_34` via `PyO3/maturin-action`). A host build on modern
+`ubuntu-latest` emits `linux_x86_64`, which PyPI rejects. The publish and
+publish-dry-run workflows share that manylinux build; the local dry-run script
+uses the same `manylinux_2_34` Docker image when run on Linux.
 
 Local Python payload checks:
 

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **OIDC registry publish triggers and manylinux wheels** — moved crates/PyPI/npm
+  publishers off `workflow_run` to Trusted Publishing–compatible
+  `workflow_dispatch`, with `auto-release.yml` dispatching them via
+  `gh workflow run` after a tag cut; build `aidememo-python` Linux wheels as
+  `manylinux_2_34`; harden npm OIDC (empty `_authToken` strip,
+  `package-manager-cache: false`).
+
 ## [0.2.1] - 2026-12-11
 
 ### Added
