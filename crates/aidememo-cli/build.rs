@@ -3,8 +3,16 @@ use std::path::PathBuf;
 fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let asset_groups = [
-        ("../../aidememo-skill", "assets/aidememo-skill", &["SKILL.md", "REFERENCE.md"][..]),
-        ("../../plugins/rex", "assets/rex", &["aidememo.lua", "aidememo-events.lua"][..]),
+        (
+            "../../aidememo-skill",
+            "assets/aidememo-skill",
+            &["SKILL.md", "REFERENCE.md"][..],
+        ),
+        (
+            "../../plugins/rex",
+            "assets/rex",
+            &["aidememo.lua", "aidememo-events.lua"][..],
+        ),
     ];
 
     for (canonical_rel, bundled_rel, names) in asset_groups {

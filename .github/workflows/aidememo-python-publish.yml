@@ -62,6 +62,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          write_outputs() {
+            {
+              echo "version=${1}"
+              echo "checkout_ref=${2}"
+              echo "should_build=${3}"
+              echo "should_publish=${4}"
+            } >> "$GITHUB_OUTPUT"
+          }
+
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             VERSION="$INPUT_VERSION"
             TAG="v${VERSION}"
@@ -73,23 +82,17 @@ jobs:
             if [[ "$INPUT_DRY_RUN" != "true" ]]; then
               SHOULD_PUBLISH="true"
             fi
-            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-            echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-            echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$SHOULD_PUBLISH"
             exit 0
           fi
 
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "checkout_ref=${TAG}" >> "$GITHUB_OUTPUT"
 
           if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
             || ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} missing; skipping aidememo-python publish."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$TAG" "false" "false"
             exit 0
           fi
 
@@ -97,14 +100,12 @@ jobs:
             "https://pypi.org/pypi/aidememo-python/${VERSION}/json")"
           if [[ "$status" == "200" ]]; then
             echo "aidememo-python ${VERSION} is already on PyPI; skipping."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$TAG" "false" "false"
             exit 0
           fi
 
           echo "aidememo-python ${VERSION} needs PyPI publish (HTTP ${status})."
-          echo "should_build=true" >> "$GITHUB_OUTPUT"
-          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          write_outputs "$VERSION" "$TAG" "true" "true"
 
   build:
     name: build distributions

@@ -62,6 +62,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          write_outputs() {
+            {
+              echo "version=${1}"
+              echo "checkout_ref=${2}"
+              echo "should_run=${3}"
+              echo "mode=${4}"
+            } >> "$GITHUB_OUTPUT"
+          }
+
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             VERSION="$INPUT_VERSION"
             TAG="v${VERSION}"
@@ -73,23 +82,17 @@ jobs:
             if [[ "$INPUT_DRY_RUN" != "true" ]]; then
               MODE="publish"
             fi
-            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-            echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$MODE"
             exit 0
           fi
 
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "checkout_ref=${TAG}" >> "$GITHUB_OUTPUT"
 
           if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
             || ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} missing; skipping aidememo-napi publish."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "mode=dry-run" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$TAG" "false" "dry-run"
             exit 0
           fi
 
@@ -97,14 +100,12 @@ jobs:
             "https://registry.npmjs.org/aidememo-napi/${VERSION}")"
           if [[ "$status" == "200" ]]; then
             echo "aidememo-napi ${VERSION} is already on npm; skipping."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "mode=dry-run" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "$TAG" "false" "dry-run"
             exit 0
           fi
 
           echo "aidememo-napi ${VERSION} needs npm publish (HTTP ${status})."
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          echo "mode=publish" >> "$GITHUB_OUTPUT"
+          write_outputs "$VERSION" "$TAG" "true" "publish"
 
   platform:
     name: platform ${{ matrix.package }}
