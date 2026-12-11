@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+export AIDEMEMO_REX_DISABLE=1
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ -n "${AIDEMEMO_BIN:-}" ]]; then

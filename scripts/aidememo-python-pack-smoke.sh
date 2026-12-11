@@ -176,12 +176,7 @@ fi
 build_args+=(-i "$venv_dir/bin/python" -o "$wheel_dir")
 
 if [[ -z "$SMOKE_EXPECT_DEFAULT_BACKEND" ]]; then
-    normalized_features="$(tr ',' ' ' <<<"$BUILD_FEATURES")"
-    if [[ ("$NO_DEFAULT_FEATURES" == "1" || "$NO_DEFAULT_FEATURES" == "true") && " $normalized_features " == *" redb "* && " $normalized_features " != *" sqlite "* ]]; then
-        SMOKE_EXPECT_DEFAULT_BACKEND="redb"
-    else
-        SMOKE_EXPECT_DEFAULT_BACKEND="sqlite"
-    fi
+    SMOKE_EXPECT_DEFAULT_BACKEND="sqlite"
 fi
 
 run_labeled "$build_label" \

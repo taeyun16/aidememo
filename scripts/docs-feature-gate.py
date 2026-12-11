@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import json
 import os
 from pathlib import Path
 import re
@@ -27,9 +29,8 @@ HANDOFF_DOC = ROOT / "docs" / "HANDOFF.md"
 MCP_DOC = ROOT / "docs" / "MCP.md"
 EVIDENCE_DOC = ROOT / "docs" / "EVIDENCE.md"
 MEASUREMENTS_DOC = ROOT / "docs" / "MEASUREMENTS.md"
-LFM_EXPERIMENTS_DOC = ROOT / "docs" / "LFM_EXPERIMENTS.md"
+REX_DOC = ROOT / "docs" / "REX.md"
 RELEASE_DOC = ROOT / "docs" / "RELEASE.md"
-SERVER_SSOT_DOC = ROOT / "docs" / "SERVER_SSOT.md"
 SCRIPTS_README = ROOT / "scripts" / "README.md"
 INSTALL_SCRIPT = ROOT / "scripts" / "install.sh"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
@@ -38,22 +39,8 @@ PR_TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 BUG_TEMPLATE = ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml"
 FEATURE_TEMPLATE = ROOT / ".github" / "ISSUE_TEMPLATE" / "feature_request.yml"
 ISSUE_TEMPLATE_CONFIG = ROOT / ".github" / "ISSUE_TEMPLATE" / "config.yml"
-MCP_TOOLS_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "mcp_tools.rs"
-MCP_STDIO_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "mcp_stdio.rs"
-MCP_INSTALL_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "mcp_install.rs"
+MCP_TOOLS_SCHEMAS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "mcp" / "mcp_tools" / "schemas.json"
 CLI_AUTH_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "auth.rs"
-CLI_REMOTE_HANDOFF_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "remote_handoff.rs"
-CLI_REPLICA_RS = ROOT / "crates" / "aidememo-cli" / "src" / "cmd" / "replica.rs"
-CLIENT_LIB_RS = ROOT / "crates" / "aidememo-client" / "src" / "lib.rs"
-ARTIFACTS_LIB_RS = ROOT / "crates" / "aidememo-artifacts" / "src" / "lib.rs"
-DOMAIN_LIB_RS = ROOT / "crates" / "aidememo-domain" / "src" / "lib.rs"
-DOMAIN_CONFORMANCE_RS = ROOT / "crates" / "aidememo-domain" / "src" / "conformance.rs"
-DOMAIN_HANDOFF_RS = ROOT / "crates" / "aidememo-domain" / "src" / "handoff.rs"
-SERVICE_LIB_RS = ROOT / "crates" / "aidememo-service" / "src" / "lib.rs"
-LOCAL_STORE_LIB_RS = ROOT / "crates" / "aidememo-store-local" / "src" / "lib.rs"
-SERVER_LIB_RS = ROOT / "crates" / "aidememo-server" / "src" / "lib.rs"
-SERVER_MAIN_RS = ROOT / "crates" / "aidememo-server" / "src" / "main.rs"
-SERVER_PRODUCT_RS = ROOT / "crates" / "aidememo-server" / "src" / "product.rs"
 SIDEBAR_JS = ROOT / "website" / "sidebars.js"
 DOCUSAURUS_CONFIG = ROOT / "website" / "docusaurus.config.js"
 WEBSITE_PACKAGE = ROOT / "website" / "package.json"
@@ -79,6 +66,7 @@ KO_ARCHITECTURE_DOC = (
 
 REQUIRED_SIDEBAR_DOCS = [
     "INTRODUCTION",
+    "REX",
     "ARCHITECTURE",
     "INSTALLATION",
     "QUICKSTART",
@@ -86,7 +74,6 @@ REQUIRED_SIDEBAR_DOCS = [
     "CLI",
     "MCP",
     "SHARED_MEMORY",
-    "SERVER_SSOT",
     "CODING_AGENTS",
     "CODEX_MULTI_PROFILE",
     "AGENT_WORKFLOWS",
@@ -96,12 +83,12 @@ REQUIRED_SIDEBAR_DOCS = [
     "BRANCHES",
     "EVIDENCE",
     "MEASUREMENTS",
-    "LFM_EXPERIMENTS",
     "RELEASE",
 ]
 
 REQUIRED_HOMEPAGE_DOCS = [
     "INTRODUCTION",
+    "REX",
     "QUICKSTART",
     "HANDOFF",
     "ARCHITECTURE",
@@ -115,235 +102,32 @@ REQUIRED_HOMEPAGE_DOCS = [
 
 DOC_CONTENT_REQUIREMENTS = [
     (
-        DOMAIN_LIB_RS,
-        [
-            "Portable domain contracts",
-            "ArtifactReference",
-            "CommandReceipt",
-            "ProjectAuthorization",
-            "ProjectRecord",
-        ],
-    ),
-    (
-        DOMAIN_CONFORMANCE_RS,
-        [
-            "idempotent_replay",
-            "command_id_conflict",
-            "stale_revision",
-            "delete_tombstone",
-            "cursor_epoch_fail_closed",
-            "cursor_sequence_fail_closed",
-            "receipt_lookup",
-            "command_actor_conflict",
-        ],
-    ),
-    (
-        DOMAIN_HANDOFF_RS,
-        [
-            "SessionRecord",
-            "FactRecord",
-            "HandoffContextRecord",
-            "HandoffRecord",
-            "HandoffMailbox",
-            "HandoffQuery",
-            "HandoffPage",
-            "active handoff claim",
-            "result fact belongs to a different session",
-            "result fact belongs to a different source",
-            "result fact was not written by the receiving actor",
-        ],
-    ),
-    (
-        SERVICE_LIB_RS,
-        [
-            "CommandService",
-            "ProjectAccess::authorize",
-            "command_fingerprint",
-            "canonicalize_json",
-            "resource: &'a ResourceRef",
-            "change: ChangeOperation",
-            "execute_with_body",
-            "pub fn replay",
-            "pub fn handoffs",
-        ],
-    ),
-    (
-        LOCAL_STORE_LIB_RS,
-        [
-            "SqliteCommandStore",
-            "TransactionBehavior::Immediate",
-            "ssot_receipts",
-            "ssot_changes",
-            "ssot_audit",
-            "ssot_handoff_index",
-            "ssot_handoff_inbox_idx",
-            "ssot_handoff_outbox_idx",
-            "migrate_v2_to_v3",
-            "impl HandoffStore",
-            "project_membership",
-        ],
-    ),
-    (
-        SERVER_LIB_RS,
-        [
-            "/v1/commands",
-            "bearer_token_digest",
-            "deny_unknown_fields",
-            "authenticate_token",
-            "EXTENSION_RESOURCE_PREFIX",
-            "resource.put",
-            "ResourceResponseState",
-        ],
-    ),
-    (
-        SERVER_MAIN_RS,
-        [
-            "BootstrapArgs",
-            "project_epoch",
-            "token_file",
-            "allow_insecure_http",
-            "bootstrap_project",
-        ],
-    ),
-    (
-        SERVER_PRODUCT_RS,
-        [
-            "/identity",
-            "/sessions",
-            "/facts",
-            "/handoff-contexts",
-            "/handoffs",
-            "handoff.accept",
-            "handoff.return",
-            "HandoffListQuery",
-            "before_seq",
-            "project_membership",
-            "project_epoch",
-            "return_result",
-        ],
-    ),
-    (
         CLI_AUTH_RS,
         [
             "RemoteAuthProfile",
-            "load_remote_profile",
+            "load_token_for",
             "named auth profiles require --project-id",
         ],
     ),
     (
-        CLI_REMOTE_HANDOFF_RS,
+        REX_DOC,
         [
-            "AIDEMEMO_REMOTE_PROFILE",
-            "remote handoff send",
-            "authenticated remote actor",
-            "ensure_session",
-            "ensure_fact",
-            "stable_operation_id",
-            '"recovered": recovered',
-        ],
-    ),
-    (
-        CLIENT_LIB_RS,
-        [
-            "HttpReplicaClient",
-            "ReplicaStore",
-            "pull_to_current",
-            "EpochMismatch",
-            "validate_materialized_batch",
-            "apply_snapshot",
-            "PRAGMA busy_timeout = 5000",
-        ],
-    ),
-    (
-        ARTIFACTS_LIB_RS,
-        [
-            "LocalArtifactStore",
-            "ReserveRequest",
-            "persist_noclobber",
-            "ensure_live_reservation",
-            "BodyMismatch",
-            "64 * 1024 * 1024",
-        ],
-    ),
-    (
-        CLI_REPLICA_RS,
-        [
-            "--remote-profile",
-            "<store>.replica.sqlite",
-            "pull_to_current",
-            "replica reset removes cached scope",
-        ],
-    ),
-    (
-        MCP_STDIO_RS,
-        [
-            "--remote-profile",
-            "actor_id_for_profile",
-            "does not match remote profile actor",
-            "dispatch_with_remote_profile",
-        ],
-    ),
-    (
-        MCP_INSTALL_RS,
-        [
-            "--remote-profile",
-            "actor identity comes from the bearer binding",
-            "actor_id_for_profile",
-            "install one --remote-profile per Codex home",
-        ],
-    ),
-    (
-        MCP_TOOLS_RS,
-        [
-            "execute_remote_handoff",
-            "remote_handoff_sub",
-            "remote dispatch requires to_actor",
-        ],
-    ),
-    (
-        SERVER_SSOT_DOC,
-        [
-            "bounded single-node typed",
-            "tenant_id",
-            "project_id",
-            "command_id",
-            "expected_revision",
-            "project_epoch",
-            "after_seq",
-            "Durable Objects",
-            "PostgreSQL",
-            "S3-compatible",
-            "tombstones",
-            "Transactional outbox",
-            "aidememo-domain",
-            "aidememo-service",
-            "aidememo-store-local",
-            "aidememo-server",
-            "aidememo-client",
-            "aidememo-artifacts",
-            "conformance::run",
-            "Phase 0 code exit gate passes",
-            "resource.put",
-            "custom.*",
-            "/v1/commands",
-            "/sessions",
-            "/facts",
-            "/handoff-contexts",
-            "/handoffs",
-            "next_before_seq",
-            "schema v3",
-            "replica pull --remote-profile",
-            "replica reset --force",
-            "sequence-consistent exact-read cache",
-            "recovered: true",
-            "brand-new `send` invocation",
-            "changes/materialized",
-            "codex-p1",
-            "codex-p2",
-            "Hermes",
-            "aidememo-store-postgres",
-            "Phase 4",
-            "distributed POSIX filesystem",
+            "/img/aidememo-logo.png",
+            "/img/rex-icon.png",
+            "aidememo rex setup --force",
+            "rex-tab:<window_id>",
+            "aidememo rex sessions",
+            "aidememo rex tabs",
+            "aidememo rex move-tab",
+            "aidememo rex link",
+            "aidememo rex hosts --probe",
+            "--rex-wake",
+            "--rex-host auto",
+            "--with-patch",
+            "aidememo rex promote",
+            "aidememo rex join",
+            "aidememo rex sync",
+            "aidememo_prime_pane",
         ],
     ),
     (
@@ -355,12 +139,9 @@ DOC_CONTENT_REQUIREMENTS = [
             "aidememo handoff send codex-two",
             "aidememo handoff run codex-two",
             "aidememo handoff show handoff-...",
-            "--remote-profile codex-p1",
-            "AIDEMEMO_REMOTE_PROFILE=codex-p2",
-            "handoff_context",
-            "selected embedded store",
-            "recovered: true",
-            "client operation key or offline outbox",
+            "--rex-wake",
+            "--rex-host auto",
+            "--with-patch",
             "same tracked session",
             "not a message broker",
         ],
@@ -368,16 +149,18 @@ DOC_CONTENT_REQUIREMENTS = [
     (
         MCP_DOC,
         [
-            "Authenticated remote handoff profiles",
-            "--remote-profile codex-p1",
-            "mcp --remote-profile NAME",
-            "one remote credential profile into several Codex homes",
+            "aidememo rex setup",
+            "aidememo_handoff",
+            "aidememo_handoff_inbox",
             "HTTP `mcp-serve`",
         ],
     ),
     (
         README,
         [
+            "./website/static/img/rex-icon.png",
+            "aidememo rex setup --force",
+            "docs/REX.md",
             "Local SLM Extensions (Opt In)",
             "mlx-community/LFM2.5-Embedding-350M-4bit",
             "mlx-community/LFM2.5-ColBERT-350M-4bit",
@@ -389,6 +172,9 @@ DOC_CONTENT_REQUIREMENTS = [
     (
         README_KO,
         [
+            "./website/static/img/rex-icon.png",
+            "aidememo rex setup --force",
+            "docs/REX.md",
             "로컬 SLM 확장(선택형)",
             "mlx-community/LFM2.5-Embedding-350M-4bit",
             "mlx-community/LFM2.5-ColBERT-350M-4bit",
@@ -417,8 +203,7 @@ DOC_CONTENT_REQUIREMENTS = [
             "aidememo-core",
             "AideMemo API",
             "StoreKind",
-            "SQLite default",
-            "redb optional",
+            "SQLite",
             "BM25",
             "semantic HNSW",
             "aidememo-cli",
@@ -427,8 +212,6 @@ DOC_CONTENT_REQUIREMENTS = [
             "aidememo-agent-sdk",
             "aidememo-python",
             "aidememo-napi",
-            "aidememo-nif",
-            "aidememo-ffi",
             "mlx-community/LFM2.5-Embedding-350M-4bit",
             "mlx-community/LFM2.5-ColBERT-350M-4bit",
             "LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit",
@@ -533,15 +316,6 @@ DOC_CONTENT_REQUIREMENTS = [
         ],
     ),
     (
-        LFM_EXPERIMENTS_DOC,
-        [
-            "moved outside this repository",
-            "Operations",
-            "Evidence",
-            "Measurements",
-        ],
-    ),
-    (
         RELEASE_DOC,
         [
             ".github/workflows/release-preflight.yml",
@@ -627,64 +401,50 @@ FORBIDDEN_PATTERNS = [
     (re.compile(r"\bthe aidememo\b"), "Use 'AideMemo' or a precise noun such as 'AideMemo store'."),
     (re.compile(r"\bin the aidememo\b"), "Use 'in AideMemo' or a precise noun such as 'in the AideMemo store'."),
     (
-        re.compile(r"\bredb\s+by\s+default\b", re.IGNORECASE),
-        "SQLite is the default backend; describe redb as an optional Cargo feature.",
-    ),
-    (
-        re.compile(r"\bredb\s+default\s+(?:store|backend)\b", re.IGNORECASE),
-        "SQLite is the default backend; describe redb as an optional Cargo feature.",
-    ),
-    (
-        re.compile(r"\bexperimental\s+SQLite\b", re.IGNORECASE),
-        "SQLite is the default backend; describe redb as the optional path.",
-    ),
-    (
         re.compile(r"\bSQLite\b.{0,40}\bbehind\s+(?:a\s+)?(?:feature|feature flag)\b", re.IGNORECASE),
-        "SQLite is in default builds; only redb should be described as feature-gated.",
+        "SQLite is the default storage engine and is enabled in default builds.",
     ),
+    (re.compile(r"\baidememo-nif\b|\baidememo_nif\b"), "Elixir NIF crate was removed from workspace."),
+    (re.compile(r"\baidememo-ffi\b"), "C ABI FFI crate was removed from workspace."),
+    (re.compile(r"(?:SERVER_SSOT|DUCKDB_ANALYTICS|POSTGRES_BACKUP|ARTIFACT_CONFORMANCE|LFM_EXPERIMENTS|CROSS_AGENT_DEMO)\.md"), "Obsolete documentation file was deleted."),
+    (re.compile(r"--features\s+redb\b|--remote-profile\b|\breplica\s+pull\b"), "Removed feature or CLI flag must not appear in public docs."),
 ]
 
 STORAGE_POSITIONING_REQUIREMENTS = [
     (
         ROOT / "README.md",
         [
-            "SQLite default / redb optional",
-            "Build with `--features redb` to opt into redb",
+            "SQLite",
         ],
     ),
     (
         ROOT / "README.ko.md",
         [
             "SQLite가 기본 로컬 백엔드",
-            "redb를 선택하려면 `--features redb`",
         ],
     ),
     (
         ROOT / "COMPARE.md",
         [
             "one embedded SQLite file by default",
-            "optional redb Cargo feature",
         ],
     ),
     (
         ROOT / "AGENTS.md",
         [
-            "SQLite by default, redb as an optional Cargo feature",
-            "language bindings (full API; SQLite default, optional `redb` Cargo feature)",
+            "SQLite",
         ],
     ),
     (
         ROOT / "docs" / "SDK.md",
         [
             "Default builds include SQLite",
-            "Build with Cargo `redb` when you",
         ],
     ),
     (
         ROOT / "docs" / "OPERATIONS.md",
         [
             "SQLite is the default backend",
-            "The optional redb backend",
         ],
     ),
 ]
@@ -737,8 +497,9 @@ def parse_available_commands(help_text: str) -> list[str]:
 def parse_cli_surface(binary: Path) -> tuple[list[str], dict[str, list[str]]]:
     root_commands = parse_available_commands(run_help(binary))
     subcommands: dict[str, list[str]] = {}
-    for command in root_commands:
-        help_text = run_help(binary, command)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        help_texts = list(executor.map(lambda cmd: run_help(binary, cmd), root_commands))
+    for command, help_text in zip(root_commands, help_texts):
         nested = parse_available_commands(help_text)
         if nested:
             subcommands[command] = nested
@@ -746,8 +507,8 @@ def parse_cli_surface(binary: Path) -> tuple[list[str], dict[str, list[str]]]:
 
 
 def parse_mcp_tools() -> list[str]:
-    source = MCP_TOOLS_RS.read_text(encoding="utf-8")
-    tools = re.findall(r'name:\s+"(aidememo_[^"]+)"\.into\(\)', source)
+    schemas = json.loads(MCP_TOOLS_SCHEMAS.read_text(encoding="utf-8"))
+    tools = [entry["name"] for entry in schemas if entry["name"].startswith("aidememo_")]
     return sorted(dict.fromkeys(tools))
 
 
@@ -794,7 +555,7 @@ def check_feature_inventory(binary: Path) -> list[str]:
 
     mcp_tools = parse_mcp_tools()
     if not mcp_tools:
-        errors.append("could not parse any MCP tools from cmd/mcp_tools.rs")
+        errors.append("could not parse any MCP tools from cmd/mcp/mcp_tools/schemas.json")
     for tool in mcp_tools:
         token = f"`{tool}`"
         if token not in features:
@@ -822,7 +583,7 @@ def check_count_claims(
         errors.append("AGENTS.md core MCP tool table could not be parsed")
     for tool in core_tools:
         if tool not in mcp_tools:
-            errors.append(f"AGENTS.md core MCP tool {tool!r} is not declared in cmd/mcp_tools.rs::list_tools()")
+            errors.append(f"AGENTS.md core MCP tool {tool!r} is not declared in cmd/mcp/mcp_tools/schemas.json")
 
     claim_patterns = count_claim_patterns(
         cli_count=cli_count,
@@ -965,7 +726,7 @@ def check_storage_positioning() -> list[str]:
             if normalized_token not in normalized_text:
                 errors.append(
                     f"{rel}: missing storage positioning token {token!r}; "
-                    "public docs must keep SQLite as default and redb as optional"
+                    "public docs must keep SQLite as the default local backend"
                 )
     return errors
 

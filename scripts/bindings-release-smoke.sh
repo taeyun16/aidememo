@@ -140,7 +140,7 @@ echo
 status_line "binding" "status" "detail"
 status_line "-------" "------" "------"
 
-run env PYO3_PYTHON="$PYO3_PYTHON" cargo check -p aidememo-python -p aidememo-napi -p aidememo-nif -p aidememo-ffi
+run env PYO3_PYTHON="$PYO3_PYTHON" cargo check -p aidememo-python -p aidememo-napi
 
 if [[ "$RUN_NPM" == "1" ]]; then
     run scripts/aidememo-napi-version.sh
@@ -174,43 +174,6 @@ if have uvx; then
     fi
 else
     record_status "aidememo-python" "todo" "install uv via mise install, then run scripts/aidememo-python-pack-smoke.sh"
-fi
-
-if have mix; then
-    if [[ "$RUN_OPTIONAL" == "1" ]]; then
-        if [[ ! -d crates/aidememo-nif/deps/jason ]]; then
-            run bash -lc 'cd crates/aidememo-nif && mix deps.get'
-        fi
-        run bash -lc 'cd crates/aidememo-nif && mix compile.cargo --force && mix test'
-        record_status "aidememo-nif" "ok" "mix compile.cargo --force && mix test"
-    else
-        record_status "aidememo-nif" "ready" "mix found; set AIDEMEMO_BINDINGS_SMOKE_OPTIONAL=1 to run mix test"
-    fi
-else
-    record_status "aidememo-nif" "todo" "install Elixir/Mix, then run: cd crates/aidememo-nif && mix deps.get && mix compile.cargo --force && mix test"
-fi
-
-if have cc; then
-    if [[ "$RUN_OPTIONAL" == "1" ]]; then
-        run cargo build -p aidememo-ffi
-        run cc crates/aidememo-ffi/example/smoke.c -I crates/aidememo-ffi/include -L target/debug -laidememo_ffi -o target/aidememo-ffi-smoke
-        case "$(uname -s)" in
-            Darwin)
-                run env DYLD_LIBRARY_PATH="$ROOT_DIR/target/debug:${DYLD_LIBRARY_PATH:-}" target/aidememo-ffi-smoke
-                ;;
-            Linux)
-                run env LD_LIBRARY_PATH="$ROOT_DIR/target/debug:${LD_LIBRARY_PATH:-}" target/aidememo-ffi-smoke
-                ;;
-            *)
-                run target/aidememo-ffi-smoke
-                ;;
-        esac
-        record_status "aidememo-ffi" "ok" "C smoke linked against target/debug/libaidememo_ffi"
-    else
-        record_status "aidememo-ffi" "ready" "cc found; set AIDEMEMO_BINDINGS_SMOKE_OPTIONAL=1 to run C smoke"
-    fi
-else
-    record_status "aidememo-ffi" "todo" "install a C compiler, then run the README smoke"
 fi
 
 echo

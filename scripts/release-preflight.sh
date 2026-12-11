@@ -189,11 +189,8 @@ else
 fi
 
 if [[ "$RUN_STORAGE_BACKEND" == "1" ]]; then
-    run "storage backend feature gate" "$ROOT_DIR/scripts/storage-backend-feature-gate.sh"
     run "storage backend SQLite full surface" "$ROOT_DIR/scripts/storage-backend-sqlite-full-surface.sh"
     run "storage backend SQLite advanced surface" "$ROOT_DIR/scripts/storage-backend-sqlite-advanced-surface.sh"
-    run "storage backend parity" "$ROOT_DIR/scripts/storage-backend-parity.sh"
-    run "storage backend real corpus diff" "$ROOT_DIR/scripts/storage-backend-real-corpus-diff.sh"
     run "storage backend SQLite MCP soak" "$ROOT_DIR/scripts/storage-backend-sqlite-mcp-soak.sh"
     run "storage backend SDK binding check" "$ROOT_DIR/scripts/storage-backend-sdk-bindings-check.sh"
 else

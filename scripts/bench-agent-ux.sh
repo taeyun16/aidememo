@@ -18,8 +18,7 @@ run cargo build -p aidememo-cli
 run cargo check -p aidememo-core -p aidememo-cli
 run "$ROOT_DIR/scripts/uvx.sh" --from pytest pytest plugins/hermes/tests -q
 
-# Scenario D exercises the optional redb backend and is run from the redb
-# matrix. Keep this compact default-feature gate on SQLite-backed scenarios.
+# Keep this compact default-feature gate on SQLite-backed scenarios.
 
 run env \
     AIDEMEMO_BIN="$AIDEMEMO_BIN" \

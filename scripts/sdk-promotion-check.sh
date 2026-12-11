@@ -252,12 +252,12 @@ ok, detail = has_tokens(
 append_status(checks, "aidememo-python", "session/pinned docs", ok, detail, detail)
 ok, detail = has_tokens(
     "crates/aidememo-python/README.md",
-    ['backend="sqlite"', 'backend="libsqlite"', 'backend="redb"', "Cargo `redb` feature"],
+    ['backend="sqlite"', 'backend="libsqlite"'],
 )
 append_status(checks, "aidememo-python", "backend selector docs", ok, detail, detail)
 ok, detail = has_tokens(
     "crates/aidememo-python/src/lib.rs",
-    ["session_id", "fn pinned_facts", "fn fact_pin", "attach_session_entity"],
+    ["session_id", "fn pinned_facts", "fn fact_pin", "resolve_fact_entities"],
 )
 append_status(checks, "aidememo-python", "session/pinned API", ok, detail, detail)
 ok, detail = has_tokens(
@@ -281,17 +281,17 @@ ok, detail = has_tokens(
 append_status(checks, "aidememo-napi", "session/pinned docs", ok, detail, detail)
 ok, detail = has_tokens(
     "crates/aidememo-napi/README.md",
-    ["backend: 'sqlite'", "backend: 'libsqlite'", "backend: 'redb'", "Cargo `redb` feature"],
+    ["backend: 'sqlite'", "backend: 'libsqlite'"],
 )
 append_status(checks, "aidememo-napi", "backend selector docs", ok, detail, detail)
 ok, detail = has_tokens(
     "crates/aidememo-napi/src/lib.rs",
-    ['"sqlite"', '"libsqlite"', '"redb"', "Cargo `redb` feature"],
+    ['"sqlite"', '"libsqlite"'],
 )
 append_status(checks, "aidememo-napi", "backend selector API", ok, detail, detail)
 ok, detail = has_tokens(
     "crates/aidememo-napi/src/lib.rs",
-    ["session_id", "pub fn pinned_facts", "pub fn fact_pin", "attach_session_entity"],
+    ["session_id", "pub fn pinned_facts", "pub fn fact_pin", "resolve_fact_entities"],
 )
 append_status(checks, "aidememo-napi", "session/pinned API", ok, detail, detail)
 ok, detail = has_tokens(
@@ -308,7 +308,7 @@ ok, detail = has_tokens(
 append_status(checks, "aidememo-agent-sdk", "session workflow docs", ok, detail, detail)
 ok, detail = has_tokens(
     "packages/aidememo-agent-sdk/README.md",
-    ["storage_backend", '"sqlite"', '"libsqlite"', '"redb"', "aidememo --backend"],
+    ["storage_backend", '"sqlite"', '"libsqlite"', "aidememo --backend"],
 )
 append_status(checks, "aidememo-agent-sdk", "backend selector docs", ok, detail, detail)
 ok, detail = has_tokens(
@@ -331,22 +331,6 @@ ok, detail = has_tokens(
     ["test_client_passes_storage_backend_to_pyo3", "test_cli_backend_override_is_forwarded", "storage_backend"],
 )
 append_status(checks, "aidememo-agent-sdk", "backend selector tests", ok, detail, detail)
-
-ok, detail = has_tokens(
-    "crates/aidememo-nif/README.md",
-    ['backend: "sqlite"', 'backend: "libsqlite"', 'backend: "redb"', "Cargo `redb` feature"],
-)
-append_status(checks, "aidememo-nif", "backend selector docs", ok, detail, detail)
-ok, detail = has_tokens(
-    "crates/aidememo-ffi/README.md",
-    ['"sqlite"', '"libsqlite"', '"redb"', "Cargo `redb`"],
-)
-append_status(checks, "aidememo-ffi", "backend selector docs", ok, detail, detail)
-ok, detail = has_tokens(
-    "crates/aidememo-ffi/include/aidememo.h",
-    ['"sqlite"', '"libsqlite"', '"redb"', "`redb` Cargo feature"],
-)
-append_status(checks, "aidememo-ffi", "backend selector header", ok, detail, detail)
 
 optional_scenario_k(checks)
 

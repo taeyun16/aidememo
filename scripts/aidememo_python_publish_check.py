@@ -47,7 +47,7 @@ def check_wheel(path: Path, version: str) -> None:
         forbidden = [
             name
             for name in names
-            if name.startswith(("target/", ".git/", "tests/")) or name.endswith((".redb", ".tgz"))
+            if name.startswith(("target/", ".git/", "tests/")) or name.endswith(".tgz")
         ]
         if forbidden:
             fail(f"{path.name}: forbidden payload files: {forbidden[:5]}")
@@ -71,7 +71,7 @@ def check_sdist(path: Path, version: str) -> None:
     forbidden = [
         name
         for name in names
-        if "/target/" in name or "/.git/" in name or name.endswith((".redb", ".tgz", ".whl"))
+        if "/target/" in name or "/.git/" in name or name.endswith((".tgz", ".whl"))
     ]
     if forbidden:
         fail(f"{path.name}: forbidden payload files: {forbidden[:5]}")
