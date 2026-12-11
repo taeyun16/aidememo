@@ -165,11 +165,38 @@ enforces `aidememo-core` `cargo publish --dry-run` while keeping dependent Rust
 crates as the documented publish-order skip until `aidememo-core` exists on
 crates.io.
 
-## 3. Release tag contract
+## 3. Release cut, tag, and asset automation
+
+To bump every lockstep manifest (`Cargo.toml`, internal `aidememo-core`
+dependency pins, `Cargo.lock`, Python, npm, `aidememo-agent-sdk`, and
+`hermes-aidememo`) and cut `CHANGELOG.md` from `Unreleased` into a dated section
+on a release branch:
+
+```bash
+python3 scripts/cut-release.py minor   # or patch | major | X.Y.Z
+# Or via mise: mise run release-cut minor
+```
+
+You can also dispatch `.github/workflows/release-cut.yml` (choose `minor`,
+`patch`, `major`, or `custom` + `version`, with optional `dry_run=true`) to push
+`release/v<version>` and prepare the release PR against `main`.
+
+Once the release PR passes remote CI and merges to `main`,
+`.github/workflows/auto-release.yml` checks whether `v<version>` exists:
+
+1. If `v<version>` is absent, it re-verifies lockstep pins and
+   `scripts/changelog-release-check.py`, extracts that version's notes via
+   `scripts/cut-release.py --extract-notes`, pushes the annotated `v<version>` tag,
+   and publishes the GitHub Release.
+2. It then invokes `.github/workflows/cli-release-assets.yml` via `workflow_call`
+   to build the four native CLI archives plus `SHA256SUMS` and attach them to
+   the GitHub Release.
+3. On normal non-release merges where `v<version>` already exists, the job exits
+   immediately as a no-op.
 
 The canonical source release tag is `v<version>`, so the first public release
-uses `v0.1.0`. Create it only after remote CI and the full release preflight pass
-on the exact commit that will be published:
+uses `v0.1.0`. Manual bootstrap or fallback tagging follows the same contract
+only after remote CI and the full release preflight pass on the exact commit:
 
 ```bash
 git tag -a v0.1.0 -m "AideMemo 0.1.0"

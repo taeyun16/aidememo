@@ -53,5 +53,8 @@ reader 모델은 선택 기능입니다.
   SOTA 주장을 앞세우지 않습니다.
 - 레지스트리 배포 상태는 별도의 [릴리스 체크리스트](RELEASE.md)에서
   관리합니다.
+- Mem0, Letta, Graphiti/Zep, OMEGA, beads와의 상세 비교 및 학술 참고 자료는
+  [`COMPARE.md`](https://github.com/taeyun16/aidememo/blob/main/COMPARE.md)를
+  참고하세요.
 
 이 경로들의 시스템 경계는 [아키텍처](ARCHITECTURE.md)를 참고하세요.

@@ -3,6 +3,12 @@ name: CLI release assets
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing v-prefixed GitHub release tag to build and attach"
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -11,7 +17,7 @@ on:
         type: string
 
 concurrency:
-  group: cli-release-assets-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+  group: cli-release-assets-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.tag || github.event.release.tag_name }}
   cancel-in-progress: false
 
 env:
@@ -20,7 +26,7 @@ env:
   CARGO_NET_RETRY: 10
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+  RELEASE_TAG: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.tag || github.event.release.tag_name }}
   RUSTUP_MAX_RETRIES: 10
 
 permissions:
@@ -51,7 +57,7 @@ jobs:
       - name: check out release packaging tool
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch || 'main' }}
           path: .release-tools
           sparse-checkout: scripts/package-cli-release.sh
 

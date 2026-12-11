@@ -30,6 +30,10 @@ run = "./scripts/bindings-release-smoke.sh"
 description = "Run the local release preflight gate"
 run = "./scripts/release-preflight.sh"
 
+[tasks.release-cut]
+description = "Bump lockstep package versions and cut CHANGELOG.md (pass patch|minor|major|X.Y.Z)"
+run = "python3 scripts/cut-release.py"
+
 [tasks.changelog-release-check]
 description = "Verify CHANGELOG.md is cut for the current release version"
 run = "python3 scripts/changelog-release-check.py"

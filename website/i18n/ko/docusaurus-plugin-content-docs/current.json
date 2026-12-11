@@ -10,5 +10,13 @@
   "sidebar.docs.category.Use AideMemo": {
     "message": "AideMemo 사용하기",
     "description": "The label for category 'Use AideMemo' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Reference": {
+    "message": "레퍼런스",
+    "description": "The label for category 'Reference' in sidebar 'docs'"
+  },
+  "sidebar.docs.link.System Comparison": {
+    "message": "메모리 시스템 비교",
+    "description": "The label for link 'System Comparison' in sidebar 'docs'"
   }
 }
