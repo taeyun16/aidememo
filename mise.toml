@@ -1,11 +1,9 @@
 [tools]
-rust = "1.96.0"
+rust = "1.100.0"
 node = "24"
 python = ["3.13", "3.12", "3.10"]
 uv = "0.11.21"
 go = "1.24"
-erlang = "28"
-elixir = "1.20.1-otp-28"
 
 [env]
 CARGO_INCREMENTAL = "0"
@@ -23,10 +21,6 @@ run = "./scripts/ci-local.sh lint"
 [tasks.ci-test]
 description = "Run the local equivalent of the CI Rust test job"
 run = "./scripts/ci-local.sh test"
-
-[tasks.artifact-s3-minio-conformance]
-description = "Run the real presigned artifact lifecycle against disposable local MinIO"
-run = "./scripts/artifact-s3-minio-conformance.sh"
 
 [tasks.bindings-smoke]
 description = "Run cross-binding smoke checks"

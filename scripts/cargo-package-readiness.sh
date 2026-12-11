@@ -13,9 +13,7 @@ CHECK_DEPENDENTS="${AIDEMEMO_CARGO_PACKAGE_CHECK_DEPENDENTS:-0}"
 CORE_PACKAGE="aidememo-core"
 DEPENDENT_PACKAGES=(
     aidememo-cli
-    aidememo-ffi
     aidememo-napi
-    aidememo-nif
     aidememo-python
 )
 

@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+export AIDEMEMO_REX_DISABLE=1
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AIDEMEMO_BIN="${AIDEMEMO_BIN:-$ROOT_DIR/target/debug/aidememo}"
 BASE="${AIDEMEMO_RELEASE_SMOKE_BASE:-$(mktemp -d "${TMPDIR:-/tmp}/aidememo-release-smoke.XXXXXX")}"
@@ -88,7 +90,11 @@ mkdir -p "$BASE"
 : > "$SUMMARY_TSV"
 trap print_summary EXIT
 
-run cargo build -p aidememo-cli
+if [[ "${AIDEMEMO_SKIP_BUILD:-0}" == "1" && -x "$AIDEMEMO_BIN" ]]; then
+    echo "==> skip cargo build (reusing $AIDEMEMO_BIN)"
+else
+    run cargo build -p aidememo-cli
+fi
 run bash -n scripts/demo-workflow.sh
 run python3 -m py_compile \
     bench/multi-agent/scenario_f_workflow_triggers.py \

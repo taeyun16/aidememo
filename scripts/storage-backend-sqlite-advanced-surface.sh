@@ -2,10 +2,12 @@
 
 set -euo pipefail
 
+export AIDEMEMO_REX_DISABLE=1
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE="${AIDEMEMO_SQLITE_ADVANCED_SURFACE_BASE:-$(mktemp -d "${TMPDIR:-/tmp}/aidememo-sqlite-advanced-surface.XXXXXX")}"
 BACKEND="${AIDEMEMO_SQLITE_ADVANCED_SURFACE_BACKEND:-libsqlite}"
-BIN="$ROOT_DIR/target/debug/aidememo"
+BIN="${AIDEMEMO_BIN:-$ROOT_DIR/target/debug/aidememo}"
 SQLITE_LOCK_PID=""
 SQLITE_FACT_PID=""
 
@@ -81,7 +83,11 @@ PY
 }
 
 cd "$ROOT_DIR"
-cargo build -p aidememo-cli --no-default-features --features sqlite
+if [[ "${AIDEMEMO_SKIP_BUILD:-0}" == "1" && -x "$BIN" ]]; then
+    echo "Reusing prebuilt binary: $BIN"
+else
+    cargo build -p aidememo-cli
+fi
 
 HOME_DIR="$BASE/home"
 WIKI_DIR="$BASE/wiki"

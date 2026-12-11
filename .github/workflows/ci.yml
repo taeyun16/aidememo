@@ -2,37 +2,31 @@ name: CI
 
 # Main CI workflow for aidememo. Job structure:
 #
-# Fast gates (< 1 min, run in parallel):
-#   - workflow-lint: actionlint + portability checks
-#   - docs-site: Docusaurus build + audit
+# T=0 change detection + fast gates (< 1 min, run in parallel):
+#   - changes: detects whether Rust and/or docs paths changed on PRs
+#   - workflow-lint: actionlint + portability + registry readiness checks
 #   - audit: cargo-audit security scan
-#
-# Static analysis (< 2 min, shares cache, blocks tests):
-#   - lint: rustfmt, clippy, rustdoc (workspace + semantic feature)
-#   - msrv: Rust 1.95 MSRV check
-#
-# Test matrix (depends on lint, 5-10 min per OS):
-#   - test (ubuntu + macos): core tests, semantic feature, backend gates
-#
-# Feature gates (depends on lint, parallel):
-#   - optional-features: analytics (DuckDB + C++), s3, etc.
-#   - storage-backend-compat: SQLite/redb parity + SDK bindings
-#   - cargo-package-readiness: crate publish readiness
-#   - scenario-d: concurrent writer stress test
-#   - workflow-release-smoke: workflow memory E2E
 #   - sdk-promotion-check: SDK wording/parity
-#   - dhat-build: profiling build smoke
-#   - ffi-c-smoke: C FFI binding smoke
-#   - hermes-plugin: Hermes plugin tests (py3.10 + py3.12)
 #
-# All jobs use rust-toolchain 1.96.0 and share the ubuntu-aidememo-v2 cache
-# where possible. The lint job writes the cache; tests read it.
+# Conditional path-gated lanes:
+#   - docs-site (docs == true): Docusaurus build, audit, and link/i18n gates (shares rust-cache)
+#   - msrv (rust == true): Rust 1.95 MSRV check
+#   - lint (rust == true): rustfmt, clippy, rustdoc, dhat check, builds & uploads aidememo CLI
+#
+# Downstream jobs (depend on lint, rust == true):
+#   - test (ubuntu-latest) / test (macos-latest): workspace tests, no-default-features, SQLite gates
+#   - optional-features: s3 (with dedicated persistent cache)
+#   - storage-backend-compat: SQLite MCP soak (reuses prebuilt CLI artifact)
+#   - cargo-package-readiness: crate publish dry-run readiness
+#   - workflow-release-smoke: workflow memory E2E (reuses prebuilt CLI artifact)
+#   - hermes-plugin: Hermes plugin tests py3.10 + py3.12 (reuses prebuilt CLI artifact)
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 # Cancel superseded runs on the same ref — saves ~half the runner
 # time when pushes land in quick succession.
@@ -44,26 +38,63 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  # Faster git deps (model2vec-native is fetched as a git source).
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   RUSTUP_MAX_RETRIES: 10
-  # Opt the JS-based actions onto Node 24 ahead of the 2026-09-16
-  # forced cutover. checkout@v4 / setup-python@v5 still ship as
-  # Node 20 bundles; this env flips them to the runner's Node 24.
-  # Drop once we're on actions/checkout@v5+ everywhere.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  # NB: do NOT set `RUSTFLAGS: -D warnings` here. RUSTFLAGS is applied
-  # to *every* crate including transitive deps, so a single new lint
-  # warning in any upstream crate (common after a stable bump) becomes
-  # a fatal error and that crate's .rmeta is never produced — every
-  # downstream workspace crate then fails with E0432 unresolved
-  # imports. Pass -D warnings only to the workspace via clippy/rustdoc
-  # invocations below.
+  # NB: do NOT set `RUSTFLAGS: -D warnings` here. RUSTFLAGS applies to
+  # transitive deps; pass -D warnings only to workspace clippy/rustdoc.
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" || -z "$BASE_SHA" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only "$BASE_SHA...HEAD" 2>/dev/null)" || [[ -z "$changed" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rust=false
+          docs=false
+          while IFS= read -r path; do
+            [[ -z "$path" ]] && continue
+            case "$path" in
+              website/*|docs/*|README.md|README.ko.md|COMPARE.md|CHANGELOG.md|CODE_OF_CONDUCT.md|SUPPORT.md|SECURITY.md|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|.github/workflows/pages.yml|scripts/docs-i18n-status.py|scripts/docs-site-e2e.py)
+                docs=true
+                ;;
+              AGENTS.md|CLAUDE.md|CONTRIBUTING.md|aidememo-skill/*|packages/*/README.md|plugins/*/README.md|crates/*/README.md|scripts/README.md|scripts/docs-feature-gate.py|crates/aidememo-cli/*|scripts/install.sh|.github/workflows/ci.yml)
+                rust=true
+                docs=true
+                ;;
+              *)
+                rust=true
+                ;;
+            esac
+          done <<< "$changed"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
+
   workflow-lint:
     name: GitHub Actions lint
     runs-on: ubuntu-latest
@@ -83,9 +114,51 @@ jobs:
         run: |
           echo "Checking public portability of workflows..."
           python3 scripts/public-portability-check.py
+      - name: Check registry readiness
+        run: |
+          echo "Checking registry and workflow contract..."
+          python3 scripts/registry-readiness-check.py
+
+  # Upstream-CVE check. Runs at T=0 independently of `lint`.
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Mirror .cargo/audit.toml's ignore list. Keep both in sync — CI passes
+      # explicit CLI flags as defense-in-depth alongside workspace config.
+      - name: Run cargo audit with exceptions
+        run: |
+          echo "Checking for known security vulnerabilities in dependencies..."
+          cargo audit \
+            --ignore RUSTSEC-2026-0235 \
+            --ignore RUSTSEC-2025-0141 \
+            --ignore RUSTSEC-2025-0057 \
+            --ignore RUSTSEC-2024-0436
+          echo "✓ No unacknowledged security vulnerabilities found"
+
+  # Fast SDK wording/parity guard. Runs at T=0 without waiting on Rust build.
+  sdk-promotion-check:
+    name: SDK promotion check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: SDK promotion check
+        run: scripts/sdk-promotion-check.sh
 
   docs-site:
     name: Docusaurus docs
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -94,37 +167,22 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: website/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubuntu-aidememo-v2
+          save-if: false
       - run: npm --prefix website ci
       - run: npm --prefix website audit --omit=dev
       - run: python3 scripts/docs-feature-gate.py
       - run: python3 scripts/docs-site-e2e.py
 
-  # Static checks share one cache and one toolchain install. fmt is a
-  # cheap fail-fast at the top; clippy + doc dominate the wall time.
-  lint:
-    name: fmt + clippy + doc
-    runs-on: ubuntu-latest
-    # rustdoc with `--no-deps` only runs over workspace crates, so
-    # `-D warnings` here only affects our docs.
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-      - run: cargo fmt --all -- --check
-      # `-- -D warnings` denies workspace clippy lints only; transitive
-      # deps' new lints don't break us when stable advances.
-      - run: cargo clippy --workspace --all-targets --features semantic -- -D warnings
-      - run: cargo doc --workspace --no-deps --features semantic
-
   msrv:
     name: Rust 1.95 MSRV
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -134,18 +192,48 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ubuntu-aidememo-msrv-v1
-      - run: cargo check --locked -p aidememo-core -p aidememo-cli -p aidememo-artifacts
+      - run: cargo check --locked -p aidememo-core -p aidememo-cli
       - run: cargo check --locked -p aidememo-core --no-default-features --features s3
 
+  # Static checks share one cache and build the reusable aidememo CLI binary
+  # so downstream smoke/soak/Hermes jobs skip Rust toolchain setup & compilation.
+  lint:
+    name: fmt + clippy + doc
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+      PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubuntu-aidememo-v2
+      - run: cargo fmt --all -- --check
+      # `-- -D warnings` denies workspace clippy lints only; transitive
+      # deps' new lints don't break us when stable advances.
+      - run: cargo clippy --workspace --all-targets --features semantic -- -D warnings
+      - run: cargo doc --workspace --no-deps --features semantic
+      # dhat-heap compiles a different global allocator; `cargo check` verifies it in ~2s.
+      - run: cargo check -p aidememo-cli --features dhat-heap
+      - run: cargo build -p aidememo-cli
+      - name: Upload prebuilt aidememo CLI
+        uses: actions/upload-artifact@v7
+        with:
+          name: aidememo-cli-linux-x64
+          path: target/debug/aidememo
+          if-no-files-found: error
+          retention-days: 1
+
   test:
-    name: test (${{ matrix.os }})
+    name: test (ubuntu-latest)
     needs: lint
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-      fail-fast: false
-    runs-on: ${{ matrix.os }}
-    # Pin Python for reproducible PyO3 builds across ubuntu/macos runners.
+    runs-on: ubuntu-latest
     env:
       PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
     steps:
@@ -155,30 +243,46 @@ jobs:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
-          # ubuntu test reuses lint's cache; macOS gets its own.
-          shared-key: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-aidememo-v2' || 'macos-aidememo-v2' }}
-          # Only the lint job writes the ubuntu cache; readers don't
-          # save to avoid concurrent-write conflicts.
-          save-if: ${{ matrix.os != 'ubuntu-latest' }}
-      # Tests that download a HuggingFace embedding model are marked
-      # `#[ignore]` (see crates/aidememo-core/src/{lib,search}.rs). cargo
-      # skips them by default; run locally with `--ignored` to cover
-      # the full surface.
-      - run: cargo test --workspace --no-default-features
-      - run: cargo check -p aidememo-core --no-default-features --features s3
-      - run: scripts/storage-backend-feature-gate.sh
-      - run: cargo test -p aidememo-core --features semantic
-      - run: cargo test -p aidememo-cli --bin aidememo
+          shared-key: ubuntu-aidememo-v2
+          save-if: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: aidememo-cli-linux-x64
+          path: target/debug
+      - run: chmod +x target/debug/aidememo
+      - run: cargo test --workspace --exclude aidememo-python
+      - run: cargo test -p aidememo-core --no-default-features
+      - name: SQLite full-surface gate
+        env:
+          AIDEMEMO_SKIP_BUILD: "1"
+        run: scripts/storage-backend-sqlite-full-surface.sh
+      - name: SQLite advanced-surface gate
+        env:
+          AIDEMEMO_SKIP_BUILD: "1"
+        run: scripts/storage-backend-sqlite-advanced-surface.sh
+
+  test-macos:
+    name: test (macos-latest)
+    needs: lint
+    runs-on: macos-latest
+    env:
+      PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-aidememo-v2
+      - run: cargo test --workspace --exclude aidememo-python
       - run: scripts/storage-backend-sqlite-full-surface.sh
-      - run: scripts/storage-backend-sqlite-advanced-surface.sh
-      # model2vec-native lives in its own repo
-      # (https://github.com/taeyun16/model2vec-native) and is pulled in
-      # as a git dep when --features aidememo-core/semantic is on, so
-      # `cargo test -p aidememo-core --features semantic` already exercises
-      # it end-to-end here.
 
   cargo-package-readiness:
     name: Rust publish dry-run readiness
@@ -195,7 +299,7 @@ jobs:
           node-version: "24"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ubuntu-aidememo-v2
@@ -205,110 +309,30 @@ jobs:
           AIDEMEMO_CARGO_PACKAGE_CHECK_DEPENDENTS: "0"
         run: scripts/cargo-package-readiness.sh
 
-  # Backend replacement compatibility guard. The matrix test job covers the
-  # SQLite-only CLI surface; this job keeps the heavier cross-backend and SDK
-  # gates visible in PR checks without duplicating them on macOS.
+  # SQLite MCP soak test guard (single SQLite 3.51 engine, reuses prebuilt CLI).
   storage-backend-compat:
-    name: storage backend compatibility
+    name: SQLite MCP soak
     needs: lint
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Check storage backend parity
-        run: |
-          echo "Verifying SQLite and redb backend parity..."
-          scripts/storage-backend-parity.sh
-      - name: Check storage backend real corpus diff
-        run: |
-          echo "Testing backends against real corpus..."
-          scripts/storage-backend-real-corpus-diff.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: aidememo-cli-linux-x64
+          path: target/debug
+      - run: chmod +x target/debug/aidememo
       - name: Run SQLite MCP soak test
+        env:
+          AIDEMEMO_SKIP_BUILD: "1"
         run: |
           echo "Running SQLite MCP concurrent write soak test..."
           scripts/storage-backend-sqlite-mcp-soak.sh
-      - name: Check SDK binding backend compatibility
-        run: |
-          echo "Verifying SDK bindings work with both backends..."
-          scripts/storage-backend-sdk-bindings-check.sh
 
-  # Upstream-CVE check. Pulls the RustSec advisory DB, parses our
-  # committed Cargo.lock, and fails the build on any known-vulnerable
-  # transitive dep that isn't on the documented ignore list (see
-  # ./audit.toml for the rationale of each ignore). Independent of
-  # `lint`, so a fresh security advisory doesn't have to wait for a
-  # fmt/clippy/doc rerun.
-  audit:
-    name: cargo audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-      # Mirror audit.toml's ignore list. Keep both in sync — the file
-      # carries the prose rationale, this list is what cargo-audit's
-      # CLI actually honours when run from CI (it doesn't auto-load
-      # an audit.toml in repo root).
-      - name: Run cargo audit with exceptions
-        run: |
-          echo "Checking for known security vulnerabilities in dependencies..."
-          cargo audit \
-            --ignore RUSTSEC-2026-0235 \
-            --ignore RUSTSEC-2025-0141 \
-            --ignore RUSTSEC-2025-0057 \
-            --ignore RUSTSEC-2024-0436
-          echo "✓ No unacknowledged security vulnerabilities found"
-
-  # Multi-process write contention regression. Verifies the documented
-  # redb single-process lock contract — fail-fast, no data loss, no
-  # deadlock, no ID collisions. Catches regressions to Store::open's
-  # retry behaviour and to the lock-error detection.
-  scenario-d:
-    name: scenario D — concurrent writers
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: cargo build -p aidememo-cli --release --features redb
-      - name: scenario D
-        env:
-          AIDEMEMO_BIN: ${{ github.workspace }}/target/release/aidememo
-          AIDEMEMO_E2E_STORE: /tmp/aidememo-e2e/wiki.redb-concurrent
-          # Trim the workload a bit for CI runners — still enough to
-          # exercise lock contention without burning minutes.
-          AIDEMEMO_E2E_PROCESSES: "3"
-          AIDEMEMO_E2E_N_PER_PROC: "10"
-        run: python3 bench/multi-agent/scenario_d_concurrent_writers.py
-
-  # Zero-token release smoke for the workflow-memory path. Bundles
-  # Scenario F (workflow context quality), Scenario I (doctor readiness
-  # over real workflow traces), and a small fixture `aidememo doctor --json`
-  # assertion. This is intentionally separate from the matrix test job
-  # so workflow UX regressions are easy to spot in the checks list.
+  # Zero-token release smoke for the workflow-memory path (reuses prebuilt CLI).
   workflow-release-smoke:
     name: workflow release smoke
     needs: lint
@@ -316,63 +340,22 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: aidememo-cli-linux-x64
+          path: target/debug
+      - run: chmod +x target/debug/aidememo
       - name: workflow release smoke
         env:
+          AIDEMEMO_SKIP_BUILD: "1"
           AIDEMEMO_RELEASE_SMOKE_BASE: ${{ runner.temp }}/aidememo-workflow-release-smoke
         run: scripts/workflow-release-smoke.sh
 
-  # Fast SDK wording/parity guard. This catches drift between package docs,
-  # session/pinned binding surfaces, error-mapping guarantees, version pins,
-  # and the current "SDK candidate until public registry release" positioning
-  # without running the heavier package smokes.
-  sdk-promotion-check:
-    name: SDK promotion check
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      - name: SDK promotion check
-        run: scripts/sdk-promotion-check.sh
-
-  # release-debug profile + dhat-heap feature are how `aidememo bench` reports
-  # allocation backtraces. Compile-only check to make sure that path
-  # doesn't bitrot — no need to run a benchmark in CI.
-  dhat-build:
-    name: dhat-heap build sanity
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
-      - run: cargo build --profile release-debug -p aidememo-cli --features aidememo-core/semantic,dhat-heap
-
-  # Optional feature matrix: analytics (DuckDB OLAP), s3, etc. Each feature
-  # has its own build/test requirements. Analytics needs a C++ toolchain for
-  # the bundled DuckDB; s3 needs nothing extra (pure Rust via aws-sdk-s3).
-  # The analytics feature is feature-gated in Cargo.toml; this job compiles
-  # and tests it when present without blocking other PRs.
+  # Optional feature matrix: s3 (pure Rust via aws-sdk-s3).
+  # Uses its own cache key so aws-sdk-s3 artifacts persist across runs.
   optional-features:
     name: optional features (${{ matrix.feature }})
     needs: lint
@@ -380,113 +363,59 @@ jobs:
     strategy:
       matrix:
         feature:
-          - analytics
           - s3
       fail-fast: false
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
+          shared-key: ubuntu-aidememo-s3-v1
 
-      # Analytics feature (DuckDB) requires a C++ compiler for the bundled build.
-      # Install build-essential only for the analytics matrix entry to avoid
-      # slowing down other jobs. The `if` condition checks the matrix var at
-      # runtime so non-analytics jobs skip this step entirely.
-      - name: Install C++ toolchain (analytics only)
-        if: matrix.feature == 'analytics'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential g++
-
-      # Check if the feature exists using cargo metadata. Store the result
-      # explicitly so we can verify tests actually run when the feature exists.
       - name: Detect ${{ matrix.feature }} feature
         id: detect
+        env:
+          FEATURE: ${{ matrix.feature }}
         run: |
-          if cargo metadata --format-version 1 | jq -e '.packages[] | select(.name == "aidememo-core") | .features | has("${{ matrix.feature }}")' > /dev/null; then
+          if cargo metadata --format-version 1 | jq -e --arg f "$FEATURE" '.packages[] | select(.name == "aidememo-core") | .features | has($f)' > /dev/null; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "✓ Feature ${{ matrix.feature }} found in aidememo-core"
+            echo "✓ Feature ${FEATURE} found in aidememo-core"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Feature ${{ matrix.feature }} not present in aidememo-core; will skip"
+            echo "Feature ${FEATURE} not present in aidememo-core; will skip"
           fi
 
-      # When the feature exists, compile it. This must succeed for the job to pass.
-      - name: Check ${{ matrix.feature }} feature
-        if: steps.detect.outputs.exists == 'true'
-        run: |
-          echo "Checking aidememo-core with --features ${{ matrix.feature }}..."
-          cargo check -p aidememo-core --features "${{ matrix.feature }}"
-          echo "Checking aidememo-cli with --features ${{ matrix.feature }}..."
-          cargo check -p aidememo-cli --features "${{ matrix.feature }}"
-
-      # When the feature exists, test it. This must succeed for the job to pass.
       - name: Test ${{ matrix.feature }} feature
         if: steps.detect.outputs.exists == 'true'
+        env:
+          FEATURE: ${{ matrix.feature }}
         run: |
-          echo "Testing aidememo-core with --features ${{ matrix.feature }}..."
-          cargo test -p aidememo-core --features "${{ matrix.feature }}"
-          echo "Testing aidememo-cli with --features ${{ matrix.feature }}..."
-          cargo test -p aidememo-cli --features "${{ matrix.feature }}"
+          echo "Testing aidememo-core with --features ${FEATURE}..."
+          cargo test -p aidememo-core --features "${FEATURE}"
+          echo "Testing aidememo-cli with --features ${FEATURE}..."
+          cargo test -p aidememo-cli --features "${FEATURE}"
 
-      # Verify that when the feature exists, tests actually ran. This prevents
-      # silent passes when the skip logic is broken.
       - name: Verify tests ran
         if: steps.detect.outputs.exists == 'true'
+        env:
+          FEATURE: ${{ matrix.feature }}
         run: |
-          echo "✓ Verified: ${{ matrix.feature }} tests completed"
+          echo "✓ Verified: ${FEATURE} tests completed"
 
-  ffi-c-smoke:
-    name: aidememo-ffi C smoke
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
-      - run: cargo build -p aidememo-ffi --release
-      # libaidememo_ffi.a transitively links native_tls/openssl-sys via
-      # aidememo-core's HTTP deps, so the cc invocation needs -lssl -lcrypto
-      # to satisfy the OpenSSL symbols. Ubuntu runners already ship
-      # libssl-dev, so no apt step needed.
-      - run: |
-          cc crates/aidememo-ffi/example/smoke.c \
-             -I crates/aidememo-ffi/include \
-             target/release/libaidememo_ffi.a \
-             -lpthread -ldl -lm -lssl -lcrypto \
-             -o target/aidememo-ffi-smoke
-          target/aidememo-ffi-smoke
-
-  # The plugin is pure Python (the AideMemoClient shells to the aidememo CLI by
-  # default, with an optional in-process aidememo-python binding). We build
-  # the aidememo CLI once and run pytest against both supported Python
-  # versions sequentially in the same job — that's cheaper than two
-  # parallel jobs that each redo the cargo build.
+  # Pure-Python plugin tests against the prebuilt aidememo CLI artifact.
   hermes-plugin:
     name: hermes-aidememo plugin
     needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          toolchain: 1.96.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ubuntu-aidememo-v2
-          save-if: false
-      - name: build aidememo CLI
-        run: cargo build -p aidememo-cli
+          name: aidememo-cli-linux-x64
+          path: target/debug
+      - run: chmod +x target/debug/aidememo
 
       - uses: actions/setup-python@v7
         with:

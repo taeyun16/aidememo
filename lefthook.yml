@@ -24,12 +24,6 @@ pre-commit:
       run: cargo fmt --all -- --check
       fail_text: "run 'cargo fmt --all' to fix"
 
-    elixir-fmt:
-      glob: "{*.ex,*.exs}"
-      root: "crates/aidememo-nif"
-      run: mix format --check-formatted {staged_files}
-      fail_text: "run 'cd crates/aidememo-nif && mix format' to fix"
-
     workspace-deny-unwrap:
       # Quick guard: workspace lints already deny `unwrap_used` and
       # `panic` — `cargo check` surfaces those as errors.
@@ -38,7 +32,7 @@ pre-commit:
       fail_text: "code denies unwrap/panic/dbg_macro — see workspace lints in Cargo.toml"
 
 pre-push:
-  parallel: false  # tests can race on shared resources (model cache, redb files)
+  parallel: false  # tests can race on shared resources (model cache, SQLite stores)
   commands:
     clippy:
       run: cargo clippy --workspace --all-targets --features semantic --quiet -- -D warnings
@@ -61,6 +55,6 @@ pre-push:
 # - cargo test (full suite, ~10–15s with semantic)
 # - cargo doc (workspace rustdoc warnings are CI-fatal)
 #
-# Bindings (Python wheel build, NAPI .node, NIF .so, FFI staticlib) are
-# NOT in pre-push because they require external toolchains (maturin / npm /
-# mix / clang). Run them manually in `./scripts/test-bindings.sh` (TBD).
+# Bindings (Python wheel build, NAPI .node) are
+# NOT in pre-push because they require external toolchains (maturin / npm).
+# Run them manually via `./scripts/bindings-release-smoke.sh`.

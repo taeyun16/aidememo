@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+export AIDEMEMO_REX_DISABLE=1
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE="${AIDEMEMO_FRESH_CHECKOUT_SMOKE_BASE:-$(mktemp -d "${TMPDIR:-/tmp}/aidememo-fresh-checkout.XXXXXX")}"
 CHECKOUT="$BASE/checkout"
@@ -182,7 +184,7 @@ run_timed "copy checkout without build artifacts" rsync -a --delete \
 run_timed "install script syntax" bash -n "$CHECKOUT/scripts/install.sh"
 run_timed "cargo build aidememo-cli" run_in_checkout cargo build -p aidememo-cli
 
-BIN="$CHECKOUT/target/debug/aidememo"
+BIN="${CARGO_TARGET_DIR:-$CHECKOUT/target}/debug/aidememo"
 STORE="$RUN_DIR/wiki.sqlite"
 
 capture_timed "aidememo --help" "$BIN" --help

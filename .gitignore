@@ -72,3 +72,6 @@ aidememo_e2e_*/
 # Environment-sensitive benchmark output. Promote a snapshot only after adding
 # backend, commit, toolchain, and host provenance to docs/MEASUREMENTS.md.
 /benchmarks/results/performance.json
+/outputs/
+/baton.toml
+/.baton/

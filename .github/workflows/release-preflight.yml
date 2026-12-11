@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
       optional_bindings:
-        description: "Run optional Python, Elixir, and C binding smokes"
+        description: "Run optional Python binding smokes"
         required: true
         default: false
         type: boolean
@@ -96,7 +96,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@v2
         with:

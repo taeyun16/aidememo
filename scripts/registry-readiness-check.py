@@ -94,7 +94,7 @@ def validate_pypi_package(
     require_contains(
         failures,
         text,
-        "pypa/gh-action-pypi-publish@ba38be9e461d3875417946c167d0b5f3d385a247",
+        "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086",
         f"{label} PyPI action",
     )
     require_contains(failures, text, "packages-dir: dist", f"{label} dist directory")
@@ -249,12 +249,6 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
         "| `crates-publish` | `.github/workflows/crates-publish.yml` |",
         "Rust crates environment docs",
     )
-    require_contains(
-        failures,
-        release_doc,
-        "There is no Hex\npublish workflow or repository `HEX_API_KEY` requirement yet",
-        "Hex registry note",
-    )
     rust_workflow = ROOT / ".github" / "workflows" / "crates-publish.yml"
     if not rust_workflow.exists():
         fail(failures, "Rust crates registry note", "crates-publish.yml is missing")
@@ -265,7 +259,7 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
         require_contains(
             failures,
             rust_text,
-            "rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18",
+            "rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9",
             "Rust crates OIDC authentication action",
         )
     if len(failures) == start_failures:
@@ -476,7 +470,7 @@ def validate_release_preflight_workflow(failures: list[str], rows: list[str], re
         require_contains(
             failures,
             text,
-            "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.1",
+            "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
             f"{label} actionlint install",
         )
         require_contains(failures, text, "npm --prefix website ci", f"{label} docs deps")
@@ -536,7 +530,7 @@ def validate_public_onboarding_gates(
             "scripts/fresh-checkout-smoke.sh",
             f"{label} workflow script",
         )
-        require_contains(failures, text, "toolchain: 1.96.0", f"{label} Rust toolchain")
+        require_contains(failures, text, "toolchain: 1.100.0", f"{label} Rust toolchain")
         require_contains(failures, text, 'python-version: "3.13"', f"{label} Python toolchain")
 
     if not portability.exists():

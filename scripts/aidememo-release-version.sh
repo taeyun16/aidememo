@@ -14,11 +14,9 @@ VERSION="${1:-}"
 if [[ -n "$VERSION" ]]; then
     "$ROOT_DIR/scripts/aidememo-python-version.sh" "$VERSION"
     "$ROOT_DIR/scripts/aidememo-napi-version.sh" "$VERSION"
-    "$ROOT_DIR/scripts/aidememo-nif-version.sh" "$VERSION"
 else
     "$ROOT_DIR/scripts/aidememo-python-version.sh"
     "$ROOT_DIR/scripts/aidememo-napi-version.sh"
-    "$ROOT_DIR/scripts/aidememo-nif-version.sh"
 fi
 
 python3 - "$ROOT_DIR" "$VERSION" <<'PY'
@@ -154,7 +152,6 @@ for package in managed:
 
 print(
     "OK: aidememo release version pinned at "
-    f"{version} across Cargo, Python, npm, NIF, agent SDK, and Hermes packages "
-    "(aidememo-ffi uses Cargo metadata)"
+    f"{version} across Cargo, Python, npm, agent SDK, and Hermes packages"
 )
 PY

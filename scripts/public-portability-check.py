@@ -41,6 +41,7 @@ OIDC_WORKFLOWS = (
 )
 ACTION_REF_RE = re.compile(r"uses:\s+[^\s@]+@([^\s#]+)")
 COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+BATON_CI_RE = re.compile(r"\bbaton(?:\.toml|-tools|-gate|-remote|-worker)?\b", re.IGNORECASE)
 
 
 def validate_rules() -> list[str]:
@@ -104,6 +105,23 @@ def validate_repository_contracts() -> list[str]:
             if match and not COMMIT_SHA_RE.fullmatch(match.group(1)):
                 failures.append(
                     f"{name}:{lineno}: OIDC workflow action is not pinned to a commit SHA"
+                )
+
+    ci_local_files: list[Path] = [
+        *sorted(workflows_dir.glob("*.yml")),
+        ROOT / "mise.toml",
+        ROOT / "lefthook.yml",
+        *sorted((ROOT / "scripts").glob("*.sh")),
+        *sorted((ROOT / "scripts").glob("*.py")),
+    ]
+    for path in ci_local_files:
+        if not path.is_file() or path.name == "public-portability-check.py":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            if BATON_CI_RE.search(line):
+                failures.append(
+                    f"{rel}:{lineno}: CI/hook/script must not depend on local-only baton tool"
                 )
     return failures
 

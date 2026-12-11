@@ -70,7 +70,7 @@ CONFIGS: dict[str, PackageConfig] = {
 }
 
 FORBIDDEN_PARTS = {".git", ".pytest_cache", "__pycache__", "target"}
-FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".redb", ".sqlite", ".tgz", ".whl"}
+FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".sqlite", ".tgz", ".whl"}
 
 
 def fail(message: str) -> None:
