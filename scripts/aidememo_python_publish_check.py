@@ -11,7 +11,25 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
+def wheel_platform_tag(filename: str) -> str:
+    # PEP 427: {distribution}-{version}(-{build})?-{python}-{abi}-{platform}.whl
+    stem = filename[: -len(".whl")] if filename.endswith(".whl") else filename
+    parts = stem.split("-")
+    if len(parts) < 5:
+        fail(f"{filename}: could not parse wheel filename")
+    return parts[-1]
+
+
 def check_wheel(path: Path, version: str) -> None:
+    platform_tag = wheel_platform_tag(path.name)
+    # PyPI rejects the raw linux_* tag from host builds on modern glibc.
+    # Publish payloads must use manylinux/musllinux (or macOS/Windows tags).
+    if platform_tag.startswith("linux_"):
+        fail(
+            f"{path.name}: unsupported PyPI platform tag {platform_tag!r}; "
+            "build with manylinux (e.g. maturin-action manylinux: '2_34')"
+        )
+
     with zipfile.ZipFile(path) as wheel:
         names = set(wheel.namelist())
         metadata_paths = [

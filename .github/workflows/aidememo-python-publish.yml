@@ -1,10 +1,11 @@
 name: aidememo-python publish
 
+# PyPI Trusted Publishing forbids pull_request_target / issue_comment. crates.io
+# additionally rejects workflow_run, so every OIDC publisher in this repo stays
+# on workflow_dispatch for a single consistent trigger model. auto-release.yml
+# dispatches this workflow after cutting a tag (GITHUB_TOKEN tag/release events
+# do not retrigger sibling workflows).
 on:
-  workflow_run:
-    workflows: ["auto tag and release"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -37,7 +38,6 @@ jobs:
     name: resolve release target
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
@@ -56,7 +56,6 @@ jobs:
       - id: resolve
         name: check release state and PyPI version
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
@@ -71,41 +70,32 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            VERSION="$INPUT_VERSION"
-            TAG="v${VERSION}"
-            CHECKOUT_REF="main"
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              CHECKOUT_REF="$TAG"
-            fi
-            SHOULD_PUBLISH="false"
-            if [[ "$INPUT_DRY_RUN" != "true" ]]; then
-              SHOULD_PUBLISH="true"
-            fi
-            write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$SHOULD_PUBLISH"
-            exit 0
-          fi
-
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          VERSION="$INPUT_VERSION"
           TAG="v${VERSION}"
-
-          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
-            || ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release ${TAG} missing; skipping aidememo-python publish."
-            write_outputs "$VERSION" "$TAG" "false" "false"
-            exit 0
+          CHECKOUT_REF="main"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            CHECKOUT_REF="$TAG"
           fi
-
-          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            "https://pypi.org/pypi/aidememo-python/${VERSION}/json")"
-          if [[ "$status" == "200" ]]; then
-            echo "aidememo-python ${VERSION} is already on PyPI; skipping."
-            write_outputs "$VERSION" "$TAG" "false" "false"
-            exit 0
+          SHOULD_PUBLISH="false"
+          if [[ "$INPUT_DRY_RUN" != "true" ]]; then
+            SHOULD_PUBLISH="true"
+            if [[ "$CHECKOUT_REF" != "$TAG" ]]; then
+              echo "Tag ${TAG} missing; refusing live PyPI publish." >&2
+              exit 1
+            fi
+            if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "GitHub Release ${TAG} missing; refusing live PyPI publish." >&2
+              exit 1
+            fi
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              "https://pypi.org/pypi/aidememo-python/${VERSION}/json")"
+            if [[ "$status" == "200" ]]; then
+              echo "aidememo-python ${VERSION} is already on PyPI; skipping."
+              write_outputs "$VERSION" "$TAG" "false" "false"
+              exit 0
+            fi
           fi
-
-          echo "aidememo-python ${VERSION} needs PyPI publish (HTTP ${status})."
-          write_outputs "$VERSION" "$TAG" "true" "true"
+          write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$SHOULD_PUBLISH"
 
   build:
     name: build distributions
@@ -124,19 +114,29 @@ jobs:
         with:
           python-version: "3.13"
 
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
-        with:
-          toolchain: 1.100.0
-
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2 2026-03-12
-        with:
-          shared-key: aidememo-python-publish-v1
-
       - name: install uv
         run: python -m pip install "uv==0.11.21"
 
-      - name: build and validate distributions
-        run: AIDEMEMO_PYTHON_DIST_DIR=dist scripts/aidememo-python-publish-dry-run.sh
+      # Host ubuntu-latest glibc is newer than manylinux; a plain maturin build
+      # emits linux_x86_64 which PyPI rejects. Build inside manylinux_2_34.
+      - name: build manylinux wheel and sdist
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.14.0
+          manylinux: "2_34"
+          rust-toolchain: "1.100.0"
+          working-directory: crates/aidememo-python
+          args: >-
+            --release --sdist
+            -i python3.13
+            --out ../../dist
+            --compatibility pypi
+
+      - name: validate publish payload
+        run: |
+          set -euo pipefail
+          scripts/aidememo-python-version.sh
+          python3 scripts/aidememo_python_publish_check.py dist "$AIDEMEMO_PYTHON_EXPECT_VERSION"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

@@ -1,10 +1,10 @@
 name: aidememo-napi publish
 
+# npm Trusted Publishing uses OIDC from this workflow_dispatch job. Do not
+# reintroduce a workflow_run trigger — crates.io already rejects it, and npm
+# returns a permission-shaped 404 when the trusted-publisher identity does not
+# match. auto-release.yml dispatches this after cutting a tag.
 on:
-  workflow_run:
-    workflows: ["auto tag and release"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -37,7 +37,6 @@ jobs:
     name: resolve release target
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
@@ -56,7 +55,6 @@ jobs:
       - id: resolve
         name: check release state and npm version
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
@@ -71,41 +69,32 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            VERSION="$INPUT_VERSION"
-            TAG="v${VERSION}"
-            CHECKOUT_REF="main"
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              CHECKOUT_REF="$TAG"
-            fi
-            MODE="dry-run"
-            if [[ "$INPUT_DRY_RUN" != "true" ]]; then
-              MODE="publish"
-            fi
-            write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$MODE"
-            exit 0
-          fi
-
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          VERSION="$INPUT_VERSION"
           TAG="v${VERSION}"
-
-          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
-            || ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release ${TAG} missing; skipping aidememo-napi publish."
-            write_outputs "$VERSION" "$TAG" "false" "dry-run"
-            exit 0
+          CHECKOUT_REF="main"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            CHECKOUT_REF="$TAG"
           fi
-
-          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            "https://registry.npmjs.org/aidememo-napi/${VERSION}")"
-          if [[ "$status" == "200" ]]; then
-            echo "aidememo-napi ${VERSION} is already on npm; skipping."
-            write_outputs "$VERSION" "$TAG" "false" "dry-run"
-            exit 0
+          MODE="dry-run"
+          if [[ "$INPUT_DRY_RUN" != "true" ]]; then
+            MODE="publish"
+            if [[ "$CHECKOUT_REF" != "$TAG" ]]; then
+              echo "Tag ${TAG} missing; refusing live npm publish." >&2
+              exit 1
+            fi
+            if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "GitHub Release ${TAG} missing; refusing live npm publish." >&2
+              exit 1
+            fi
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              "https://registry.npmjs.org/aidememo-napi/${VERSION}")"
+            if [[ "$status" == "200" ]]; then
+              echo "aidememo-napi ${VERSION} is already on npm; skipping."
+              write_outputs "$VERSION" "$TAG" "false" "dry-run"
+              exit 0
+            fi
           fi
-
-          echo "aidememo-napi ${VERSION} needs npm publish (HTTP ${status})."
-          write_outputs "$VERSION" "$TAG" "true" "publish"
+          write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$MODE"
 
   platform:
     name: platform ${{ matrix.package }}
@@ -142,9 +131,43 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: pin npm trusted-publishing client
         run: npm install --global npm@11.15.0
+
+      # setup-node may write an empty _authToken placeholder; that makes npm
+      # skip the OIDC exchange and fail with a permission-shaped 404. Strip it
+      # so trusted publishing can run. Do not set NODE_AUTH_TOKEN / NPM_TOKEN.
+      - name: prefer npm OIDC over empty token placeholder
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("fs");
+          const path = require("path");
+          const home = process.env.HOME || process.env.USERPROFILE || "";
+          const candidates = [
+            process.env.NPM_CONFIG_USERCONFIG,
+            home ? path.join(home, ".npmrc") : null,
+            process.env.RUNNER_TEMP
+              ? path.join(process.env.RUNNER_TEMP, ".npmrc")
+              : null,
+          ].filter(Boolean);
+          for (const file of candidates) {
+            if (!fs.existsSync(file)) continue;
+            const text = fs.readFileSync(file, "utf8");
+            const lines = text
+              .split(/\r?\n/)
+              .filter((line) => !line.includes("_authToken"));
+            const next = lines.join("\n");
+            if (next === text) continue;
+            const ending = text.endsWith("\n") ? "\n" : "";
+            fs.writeFileSync(file, next.replace(/\n?$/, ending));
+            console.log(`Removed _authToken from ${file}`);
+          }
+          NODE
+          unset NODE_AUTH_TOKEN NPM_TOKEN || true
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
@@ -183,9 +206,40 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: pin npm trusted-publishing client
         run: npm install --global npm@11.15.0
+
+      - name: prefer npm OIDC over empty token placeholder
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("fs");
+          const path = require("path");
+          const home = process.env.HOME || process.env.USERPROFILE || "";
+          const candidates = [
+            process.env.NPM_CONFIG_USERCONFIG,
+            home ? path.join(home, ".npmrc") : null,
+            process.env.RUNNER_TEMP
+              ? path.join(process.env.RUNNER_TEMP, ".npmrc")
+              : null,
+          ].filter(Boolean);
+          for (const file of candidates) {
+            if (!fs.existsSync(file)) continue;
+            const text = fs.readFileSync(file, "utf8");
+            const lines = text
+              .split(/\r?\n/)
+              .filter((line) => !line.includes("_authToken"));
+            const next = lines.join("\n");
+            if (next === text) continue;
+            const ending = text.endsWith("\n") ? "\n" : "";
+            fs.writeFileSync(file, next.replace(/\n?$/, ending));
+            console.log(`Removed _authToken from ${file}`);
+          }
+          NODE
+          unset NODE_AUTH_TOKEN NPM_TOKEN || true
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:

@@ -1,6 +1,8 @@
 # Build artifacts
 /target/
 **/target/
+/.cargo-manylinux/
+/target-manylinux/
 
 # IDE
 .idea/
