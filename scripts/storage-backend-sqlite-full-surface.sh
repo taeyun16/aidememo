@@ -112,6 +112,7 @@ am_json() {
 HOME="$HOME_DIR" "$BIN" config set store.backend "$BACKEND" >/dev/null
 HOME="$HOME_DIR" "$BIN" config set search.auto_hybrid false >/dev/null
 HOME="$HOME_DIR" "$BIN" config set search.semantic_weight 0 >/dev/null
+HOME="$HOME_DIR" "$BIN" config set model.auto_download false >/dev/null
 backend="$(HOME="$HOME_DIR" "$BIN" config get store.backend)"
 if [[ "$backend" != "$BACKEND" ]]; then
     echo "expected $BACKEND backend, got $backend" >&2
@@ -204,7 +205,7 @@ am fact unpin "$FACT_A" >/dev/null
 assert_json_contains_fact "$(am_json fact list --source-id smoke --limit 10)" "$FACT_A"
 assert_json_contains_fact "$(am recent --json --limit 10 --last 365d)" "$FACT_C"
 expect_contains "search" "$(am search "warm cache facts" --source-id smoke --limit 5)" "warm cache facts"
-expect_contains "query" "$(am query "CacheLayer" -m naive --limit 5 --recent-limit 5)" "CacheLayer"
+expect_contains "query" "$(am query "CacheLayer" -m naive --bm25-only --limit 5 --recent-limit 5)" "CacheLayer"
 expect_contains "traverse" "$(am traverse Platform --depth 2)" "Redis"
 expect_contains "path" "$(am path Platform Redis)" "Redis"
 expect_contains "graph" "$(am graph --from Platform --depth 2)" "Platform"

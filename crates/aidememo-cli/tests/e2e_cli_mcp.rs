@@ -37,7 +37,17 @@ impl TestCtx {
     fn new(store_name: &str) -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
-        fs::create_dir_all(&home).expect("mkdir home");
+        let cfg_dir = home.join(".aidememo");
+        fs::create_dir_all(&cfg_dir).expect("mkdir .aidememo");
+        let mut cfg = aidememo_core::Config::default();
+        cfg.model.auto_download = false;
+        cfg.search.auto_hybrid = false;
+        cfg.search.semantic_weight = 0.0;
+        fs::write(
+            cfg_dir.join("config.toml"),
+            toml::to_string_pretty(&cfg).expect("serialize offline config"),
+        )
+        .expect("write offline test config");
         let store = tmp.path().join(store_name);
         Self { tmp, home, store }
     }
