@@ -151,7 +151,9 @@ That is the complete automatic round trip: the sender names the next objective,
 the receiving account continues the same session, and the returned result stays
 linked to it. For manual receivers, identity fields, timeouts, heartbeats, and
 the Hermes boundary, continue with
-[`Hand off a tracked task`](HANDOFF.md).
+[`Hand off a tracked task`](HANDOFF.md). To run multi-agent workflows inside
+tab-isolated Rex panes with zero-config bootstrap (`aidememo rex setup --force`),
+continue with [`Rex Memory Layer`](REX.md).
 
 At this point you have a working local memory store that can be used from the
 CLI, MCP, or SDK.

@@ -8,6 +8,19 @@ description: Install AideMemo for Claude Code, Codex, Hermes Agent, pi, Cursor, 
 AideMemo supports MCP, Agent Skills, native plugins, and direct CLI use. Pick
 the smallest integration that your coding agent supports.
 
+## Rex Terminal (Auto-Bootstrap All Agents)
+
+If you use the Rex terminal multiplexer, run one command to install host-level
+Lua integration, configure a shared store, and auto-bootstrap skills, MCP
+configs, and `SessionStart` hooks across detected coding agents:
+
+```bash
+aidememo rex setup --force
+```
+
+See [`Rex Memory Layer`](REX.md) for per-tab isolation, live pane wakeups, and
+multi-host cluster setup.
+
 ## Choose an integration
 
 | Agent | Recommended path | Alternative | Profile-aware setting |

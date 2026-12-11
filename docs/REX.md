@@ -1,0 +1,213 @@
+---
+title: Rex Memory Layer
+description: Use AideMemo as the local-first memory and CAS handoff plane inside the Rex terminal multiplexer.
+---
+
+<p><img src="/img/aidememo-logo.png" alt="AideMemo logo" width="56" height="56" /> &nbsp;&nbsp; <img src="/img/rex-icon.png" alt="Rex terminal icon" width="56" height="56" /></p>
+
+# Rex Memory Layer
+
+[Rex](https://www.superlogical.com/rex) (`>= 1.0.1`) is a programmable terminal multiplexer with Lua configuration, session restore (`OSC 7577`), program status tracking (`OSC 7501`), and multi-host SSH forwarding. AideMemo pairs with Rex as a local-first memory and compare-and-swap (CAS) handoff pointer layer so interactive coding agents and worker panes share durable project context without losing tab isolation.
+
+## 1. 3-Layer Split
+
+AideMemo keeps terminal execution, memory persistence, and agent orchestration strictly separated:
+
+| Layer | Responsibility | Examples |
+|---|---|---|
+| **Rex Execution Plane** | Window/pane lifecycle, SSH tunnels, status badges, and session restore | `rex`, Lua palette actions, `OSC 7501`, `OSC 7577` |
+| **AideMemo Memory + CAS Handoff Pointer Plane** | Embedded SQLite 3.51 WAL store (FTS5 + JSONB + semantic HNSW) and revision-checked assignment pointers | `aidememo`, `~/.aidememo/store.sqlite`, `aidememo_handoff` |
+| **Coding Agents** | Interactive reasoning, code edits, and explicit fact writes inside panes | Claude Code, Codex, Cursor, OpenCode, Antigravity, Hermes Agent, pi |
+
+High-level fleet control stays outside AideMemo. Upstream orchestrators and dispatchers (such as Hermes Kanban or user scripts) own scheduling, retries, and task lifecycle; AideMemo is neither a message broker nor a fleet controller.
+
+## 2. One-Command Zero-Config Bootstrap
+
+Run one command to configure Rex, promote the shared SQLite WAL ledger, and register every detected coding agent:
+
+```bash
+aidememo rex setup --force
+```
+
+`aidememo rex setup --force` performs four steps atomically:
+
+1. **Rex Lua integration**: writes `~/.config/rex/aidememo.lua` and `~/.config/rex/aidememo-events.lua`, inserts `require("aidememo")` into `~/.config/rex/init.lua`, and runs `rex config check`.
+2. **Global WAL store promotion**: promotes an unconfigured default store to `~/.aidememo/store.sqlite` and sets `store.lock_retry_ms = 5000` in `~/.aidememo/config.toml` so concurrent CLI and MCP callers across tabs share one WAL database without lock contention (pass `--keep-store` to keep the existing `store.path`).
+3. **Agent skills & user-scoped MCP**: installs `~/.agents/skills/aidememo` plus per-agent skills and registers user-scoped MCP servers (for example `claude mcp add -s user` so all tabs see AideMemo).
+4. **`SessionStart` hooks**: installs `SessionStart` hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` that execute `aidememo rex session-start --agent <AGENT>`.
+
+Useful flags and manual reload commands:
+
+```bash
+# Preview changes without writing files
+aidememo rex setup --print
+
+# Skip agent bootstrap or install for all file-based agent targets
+aidememo rex setup --no-agents
+aidememo rex setup --force --all-agents
+
+# Validate and reload Rex configuration manually
+rex config check
+rex config reload
+```
+
+For interactive agent panes that were already open before running setup, reconnect MCP (`/mcp`) or trigger the `aidememo_prime_pane` palette action (`AideMemo: Prime Current Agent Pane`), which injects a one-line prompt telling the pane to run `aidememo rex session-start` (or call `aidememo_context` and `aidememo_handoff_inbox`).
+
+## 3. 4-Tier Topology (`Host -> Session -> Tab -> Pane`)
+
+AideMemo models Rex's full four-tier hierarchy: **Host -> Session -> Tab -> Pane**:
+
+```mermaid
+flowchart TB
+  host["Host (host_id)<br/>local or remote SSH peer"]
+  session_work["Session: work<br/>rex-session:&lt;id&gt;"]
+  session_future["Session: Future<br/>rex-session:&lt;id&gt;"]
+  tab_a["Tab A (window_id)<br/>write source: rex-tab:&lt;window_id&gt;"]
+  tab_b["Tab B (window_id)<br/>write source: rex-tab:&lt;window_id&gt;"]
+  pane_1["Pane 1 ($REX_BLOCK)<br/>Claude Code"]
+  pane_2["Pane 2 ($REX_BLOCK)<br/>Codex"]
+  pane_3["Pane 3 ($REX_BLOCK)<br/>Worker"]
+  read_merge["Multi-source read scope<br/>rex-tab:A|rex-tab:B"]
+
+  host --> session_work
+  host --> session_future
+  session_work --> tab_a
+  session_future --> tab_b
+  tab_a --> pane_1
+  tab_a --> pane_2
+  tab_b --> pane_3
+  tab_a -. "aidememo rex link" .-> read_merge
+  tab_b -. "aidememo rex link" .-> read_merge
+```
+
+With `rex.tab_isolation = true` (the default), each Rex Tab (`window_id`) is keyed by `host_id::window_id` in `~/.aidememo/rex-sessions.json` and gets an isolated primary write namespace `rex-tab:<window_id>`. Panes split inside the same Tab share that Tab's `source_id` and tracked `aidememo_session_id` automatically.
+
+When you link tabs or sessions, writes remain bound to the active Tab's primary `source_id`, while reads join the primary scope and linked namespaces with `|`:
+
+```bash
+# Inspect sessions and tabs across the host
+aidememo rex sessions
+aidememo rex tabs --session Future
+aidememo rex tabs --all
+
+# Move a tab to another Rex session while keeping its source_id and session_history
+aidememo rex move-tab "Build Tab" --to Future --focus
+
+# Link another tab, an entire Rex session, or a shared group namespace for | multi-source reads
+aidememo rex link "Future:Build Tab"
+aidememo rex link --session Future
+aidememo rex link --group team-sprint "Worker Tab"
+
+# Remove one link or clear all linked sources from the current tab
+aidememo rex unlink "Review Tab"
+aidememo rex unlink --all
+```
+
+Manual session bindings can also be managed with `aidememo rex status`, `aidememo rex bind`, and `aidememo rex unbind`.
+
+## 4. Live-Pane & Worker Handoff
+
+AideMemo supports two Rex-native handoff patterns over the same CAS assignment ledger (`aidememo handoff send` / `accept` / `return`):
+
+- **Live-pane wakeup (`--rex-wake`)**: keeps long-lived interactive agents open in separate Rex panes and sends a sanitized single-line prompt (`aidememo rex wake`) to the target pane:
+
+  ```bash
+  aidememo handoff send reviewer \
+    --focus "Review the SQLite WAL lock retry patch" \
+    --done-when "Focused tests pass and review fact recorded" \
+    --rex-session Future \
+    --rex-tab "Review Tab" \
+    --rex-wake
+  ```
+
+- **Pure-Rust worker launch (`--via rex` or `--rex-spawn`)**: spawns a one-shot worker inside a Rex window or split pane with zero Python runtime dependency:
+
+  ```bash
+  # Launch an existing pending handoff inside a Rex window or split
+  aidememo handoff run --via rex codex-two --next
+
+  # Or dispatch and immediately spawn a Rex window for the worker
+  aidememo handoff send codex-two \
+    --focus "Run regression suite" \
+    --done-when "All tests pass and result fact recorded" \
+    --rex-session Future \
+    --rex-spawn window
+  ```
+
+When multiple agents edit the same repository in parallel Rex panes, isolate each worker in its own `git worktree` while pointing `--store` at the single shared `~/.aidememo/store.sqlite` WAL ledger and assigning distinct `--actor-id` values:
+
+```bash
+git worktree add ../repo-worker-a -b feat/worker-a
+git worktree add ../repo-worker-b -b feat/worker-b
+```
+
+## 5. Multi-Host Cluster & Spare-Host Handoff
+
+When working across multiple Rex hosts (such as a laptop and a remote build or GPU workstation), AideMemo can probe host capacity and offload handoffs automatically or sync through a Primary/Client cluster.
+
+```bash
+# Probe CPU load, available RAM, reachability, and active sessions/panes across hosts
+aidememo rex hosts --probe
+
+# Auto-select the spare host and attach uncommitted git changes (<=256 KiB)
+aidememo handoff send reviewer \
+  --rex-host auto \
+  --rex-session Future \
+  --rex-spawn window \
+  --with-patch \
+  --focus "Run full test suite on spare host" \
+  --done-when "Tests pass and result fact recorded"
+```
+
+To share one canonical store across a multi-host Rex cluster:
+
+```bash
+# On the Primary host: starts authenticated mcp-serve and generates ~/.aidememo/primary.token
+aidememo rex promote --port 3030 --rex-host primary-box
+
+# On a Client host: opens an SSH tunnel via `rex -S` and points rex.primary_url at Primary
+aidememo rex join --rex-host primary-box --port 3030 --tunnel --token-file ~/.aidememo/primary.token
+
+# Pull/push incremental changes between Client cache and Primary
+aidememo rex sync
+
+# Return the Client host to standalone local mode
+aidememo rex leave
+```
+
+From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `action: "hosts"` to inspect Rex sessions, tabs, and host capacity scores, then call `aidememo_handoff` with `rex_host: "auto"`, `rex_session`, `rex_tab`, `rex_wake`, `rex_spawn`, and `with_patch`. See [`MCP Setup`](MCP.md) and [`Hand off a tracked task`](HANDOFF.md) for full tool schemas and lifecycle rules.
+
+## 6. Terminal Protocols, Palette Actions & Diagnostics
+
+### Terminal Protocols (`OSC 7501` & `OSC 7577`)
+
+- **Program status (`OSC 7501`)**: `aidememo` emits `working`, `blocked`, `done`, and `error` updates under `app=aidememo`. Run the event listener across all sessions to log transitions and trigger desktop notifications:
+
+  ```bash
+  rex do ~/.config/rex/aidememo-events.lua --all
+  ```
+
+- **Resume trust (`OSC 7577`)**: `~/.config/rex/aidememo.lua` registers `resume.trust.aidememo_watch`, `resume.trust.aidememo_serve`, and `resume.trust.aidememo_pending` so Rex can restore long-running AideMemo processes cleanly. `aidememo` strips `OSC7577_TOKEN` from spawned child processes so child CLIs cannot spoof the parent pane's resume frame.
+
+### 8 Lua Palette Actions
+
+`~/.config/rex/aidememo.lua` registers eight Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
+
+| Action name | Purpose |
+|---|---|
+| `aidememo_search` | Prompt for a query, run `aidememo search`, and open the selected fact |
+| `aidememo_remember` | Pick a fact type and record a durable fact |
+| `aidememo_handoff_board` | Browse `ready`, `in_progress`, `attention`, and `returned` handoffs |
+| `aidememo_session_canvas` | Open a tab running `aidememo session canvas` |
+| `aidememo_workspace` | Open a 65/35 split with a shell on the left and canvas/board on the right |
+| `aidememo_tab_link` | Link another Rex Tab or unlink existing Tab links |
+| `aidememo_hosts` | Inspect cluster role, probe `rex hosts`, or run `rex sync` |
+| `aidememo_prime_pane` | Send a one-line context-loading prompt to the active agent pane |
+
+### Diagnostics
+
+Run `aidememo doctor --json` inside any Rex pane to verify `REX_BLOCK` detection, `~/.config/rex/init.lua` wiring, `rex.role`, `tab_isolation`, `window_id`, `linked_sources`, host count, and bound sessions under the `"rex"` JSON field:
+
+```bash
+aidememo doctor --json
+```

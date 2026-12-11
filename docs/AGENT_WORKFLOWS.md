@@ -97,6 +97,11 @@ aidememo handoff run codex-two
 aidememo handoff show handoff-...
 ```
 
+When running inside Rex, pass `--rex-wake` on `handoff send` to deliver a
+sanitized single-line wakeup prompt to a live Rex pane, or `--via rex
+--rex-host auto` on `handoff run` to route execution to the spare Rex host
+with the lowest load (see [`Rex Memory Layer`](REX.md)).
+
 The active session and sender are read from `AIDEMEMO_SESSION_ID` and
 `AIDEMEMO_ACTOR_ID`. Use the detailed route below only when an orchestrator
 needs to override those inferred values.

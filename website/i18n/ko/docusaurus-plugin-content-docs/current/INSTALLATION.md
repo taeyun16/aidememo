@@ -134,9 +134,21 @@ aidememo --store ./_meta/wiki.sqlite mcp-install --target codex \
 전체 인계 및 동시성 패턴은 [`여러 Codex 프로필에서 메모리 공유`](CODEX_MULTI_PROFILE.md)를
 참고하십시오.
 
-## 코딩 에이전트에 설치
+## 코딩 에이전트 및 Rex에 설치
 
-CLI와 store가 동작하면 에이전트의 네이티브 방식으로 연결합니다.
+Rex 터미널 멀티플렉서 안에서 코딩 에이전트를 실행한다면 다음 명령 한 줄로
+Rex Lua 통합을 설치하고, 기본 저장소를 공용 `~/.aidememo/store.sqlite`
+WAL 데이터베이스(`store.lock_retry_ms = 5000`)로 승격하며, 감지된 모든
+에이전트의 스킬, 사용자 범위 MCP 서버, `SessionStart` 훅을 등록할 수 있습니다.
+
+```bash
+aidememo rex setup --force
+```
+
+4계층 탭 격리, 라이브 패인 핸드오프, 멀티 호스트 클러스터 동기화는
+[`Rex 메모리 레이어`](REX.md)를 참고하세요.
+
+Rex 없이 개별 에이전트만 연결하려면 각 에이전트의 네이티브 방식을 사용합니다.
 
 | 에이전트 | 설치 경로 |
 |---|---|

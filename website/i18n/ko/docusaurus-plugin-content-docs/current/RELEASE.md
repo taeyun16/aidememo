@@ -8,14 +8,6 @@ description: AideMemo 패키지의 배포 순서와 프리플라이트 검사를
 이 페이지는 패키지 배포 순서를 기록합니다. 의도적으로 보수적입니다. 저수준
 패키지를 먼저 배포하고 그 위 계층을 설치해 smoke test합니다.
 
-## 서버 릴리스 경계
-
-main의 단일 노드 원격 SSOT Phase 1 engineering gate는 완료됐습니다. 서버 기반은
-계속 workspace 전용이며 미배포 상태입니다. 공개 v0.1.0 package 계약에 포함되지
-않고 production SaaS 배포를 의미하지도 않습니다. PostgreSQL 정본 storage,
-고가용성, managed hosted 운영, production backup/restore는 Phase 2 이후의 release
-작업입니다.
-
 ## 1. 레지스트리와 저장소 설정
 
 첫 실제 배포 전에 repository environment와 registry trusted-publisher 항목을
@@ -80,10 +72,6 @@ Rust 크레이트는 `.github/workflows/crates-publish.yml`과 `crates-publish`
 environment, crates.io OIDC trusted publisher를 통해 배포합니다. 최초 릴리스만
 운영자 머신에서 bootstrap했으며 일반 릴리스에서는 repository
 `CARGO_REGISTRY_TOKEN` secret을 사용하지 않습니다.
-
-Elixir NIF는 현재 로컬/경로 바인딩으로 문서화되어 있습니다. 아직 Hex 배포
-워크플로와 repository `HEX_API_KEY` 요구사항은 없으며, 프로젝트가
-`aidememo_nif`를 Hex로 배포하기로 결정할 때만 추가합니다.
 
 `OPENAI_API_KEY` 같은 선택형 런타임 key는 로컬 기능
 (`aidememo extract --llm`)에 사용하며 릴리스 secret이 아닙니다.
@@ -198,7 +186,7 @@ artifact 또는 dry-run trigger입니다. 정식 `v0.1.0` 소스 tag를 대체�
 
 1. `aidememo-core`
 2. `aidememo-cli`
-3. `aidememo-ffi`, `aidememo-napi`, `aidememo-nif`, `aidememo-python`
+3. `aidememo-napi`, `aidememo-python`
 
 `aidememo-cli`와 모든 네이티브 바인딩은 `aidememo-core`에 의존하므로
 같은 버전의 `aidememo-core`가 crates.io에 배포되기 전에는

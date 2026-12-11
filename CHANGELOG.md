@@ -4,16 +4,16 @@
 
 ### Added
 
-- **Phase 2 PostgreSQL production backend completion and artifact conformance status** — PostgreSQL canonical backend now meets all Phase 2 exit gates: concurrent claim/return, restore, replica rebuild, tenant-isolation, and index-rebuild suites pass against both SQLite and PostgreSQL. On-premises S3-compatible (MinIO) artifact conformance is validated via `scripts/artifact-s3-minio-conformance.sh`. Multi-replica artifact support is explicitly gated on Issue #94 (PostgreSQL-backed artifact catalog); the server enforces `--artifact-backend disabled` for PostgreSQL deployments because the current artifact catalog is node-local SQLite. Managed R2/AWS artifact conformance is deliberately not recorded until the catalog is portable to avoid misleading single-node test results. See `docs/ARTIFACT_CONFORMANCE.md` for complete status and honest Phase 2 closeout. **Phase 2 is complete** for the PostgreSQL backend with documented and enforced artifact limitations.
-- **Single-node remote SSOT Phase 1 gate** — the bounded authenticated server now combines sequence-aware lexical/hybrid retrieval, an exact-read replica, explicit durable remote-send outbox replay, lease heartbeat/stale-claim recovery, and a stateless HTTP MCP gateway over the same typed domain invariants. Scenario T injects both a post-commit lost response and a server outage across Codex A -> Codex B -> Hermes, proving retry idempotency, offline cache/outbox behavior, stale-worker fencing, retrieval freshness, and final evidence provenance. This closes the Phase 1 engineering gate without claiming that the workspace-only server is a production SaaS or PostgreSQL-backed release.
+- **Rex 4-tier memory topology, zero-config setup, and cross-host sync** — `Host -> Session -> Tab -> Pane` scope hierarchy (`rex-tab:<window_id>`), one-command `aidememo rex setup --force` bootstrap across Rex Lua (`plugins/rex/aidememo.lua`) and coding agent configs, cross-tab/session linking (`rex sessions|tabs|move-tab|link`), spare-host probing and handoff (`rex hosts --probe`, `--rex-wake`, `--rex-host auto`, `--with-patch`), Primary/Client cluster sync (`rex promote|join|sync`), and bilingual `docs/REX.md` documentation.
+- **Single-engine SQLite 3.51 WAL consolidation and workspace slimming** — standardized local storage on bundled SQLite 3.51 (`rusqlite 0.41`, FTS5 BM25 + HNSW + WAL + cold archive), removing legacy `redb`, DuckDB, PostgreSQL, remote SSOT server, Elixir NIF, and C FFI crates to cut workspace Rust LOC by ~49% across `aidememo-core`, `aidememo-cli`, `aidememo-napi`, and `aidememo-python`.
+- **CI/CD workflow optimization** — path-aware change gating for `CI` and GitHub Pages, shared compiled CLI artifact reuse across smoke/soak/Hermes jobs, and dedicated S3 optional-feature Rust cache.
 - **Handoff concurrency and lookup hardening** — assignment transitions now use
   optimistic compare-and-swap revisions so concurrent accept, heartbeat, and
   return writers fail closed instead of overwriting newer state. Automatic
   workers add a unique claim token; active assignments reject competing claims,
   while a fact-linked failed assignment permits a new claim and increments
   `attempt_count`. SQLite keeps a backfilled entity-tag index and queries
-  handoffs by type, actor, and source without scanning unrelated entities; redb
-  uses the same API with a single filtered record scan. Worker heartbeats
+  handoffs by type, actor, and source without scanning unrelated entities. Worker heartbeats
   schedule from pulse completion to avoid immediate duplicates when upstream
   forwarding is slow.
 - **Handoff-first documentation** — the GitHub README and Docusaurus homepage

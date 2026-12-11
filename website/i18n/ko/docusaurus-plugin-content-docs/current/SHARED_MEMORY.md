@@ -12,29 +12,28 @@ AideMemo는 프로젝트 컨텍스트와 작성자 provenance를 명시적으로
 직접 선택하면 안 될 때는 bearer-token binding을 사용합니다.
 
 이 문서는 배포 관점의 가이드입니다. 개별 MCP 도구 schema는
-[`MCP 설정`](MCP.md), lock·backup·sync 세부사항은 [`운영`](OPERATIONS.md)을
-참고하세요. 채택됐지만 아직 출시되지 않은 멀티테넌트 server, SaaS,
-Kubernetes 목표는 [`서버 및 SSOT 아키텍처`](SERVER_SSOT.md)를 참고하세요.
+[`MCP 설정`](MCP.md), Rex 4계층 탭 격리와 멀티 호스트 클러스터 동기화는
+[`Rex 메모리 레이어`](REX.md), lock·backup·sync 세부사항은 [`운영`](OPERATIONS.md)을
+참고하세요.
 
 ## 배포 모델 선택
 
 | 상황 | 권장 구성 |
 |---|---|
-| 한 사용자, 한 프로젝트 | 로컬 SQLite 저장소 하나와 stdio MCP, `source_id` 불필요 |
+| 한 사용자, 한 프로젝트 | 로컬 SQLite 3.51 WAL 저장소 하나와 stdio MCP, `source_id` 불필요 |
+| 한 호스트의 병렬 Rex 탭 | `aidememo rex setup --force`: 공용 `~/.aidememo/store.sqlite` WAL 원장, `rex-tab:<window_id>` 격리, `|` 연결 읽기 |
 | 여러 에이전트가 한 프로젝트 공유 | 저장소 하나와 프로젝트 `source_id` 하나, writer마다 다른 `actor_id` |
+| 멀티 호스트 Rex 클러스터 | Primary에서 `aidememo rex promote` + Client에서 `aidememo rex join --tunnel` 및 `aidememo rex sync` |
 | 신뢰된 여러 프로젝트가 한 서버 공유 | SQLite 저장소 하나, `mcp-serve` 하나, source/actor별 고정 token binding |
 | 서로 신뢰하지 않는 tenant | 별도 저장소와 가능하면 별도 AideMemo process |
 | 클라우드 또는 추측성 에이전트 실행 | baseline backup 복원 후 로컬 쓰기, 선택한 branch log만 merge |
 
-이 표는 구현된 공유 저장소 제품을 설명합니다. 현재 `source_id` 모델이 SaaS
-tenant 경계라는 주장이 아닙니다. Server 목표는 이 로컬 scope 모델을 확장하는
-대신 tenant/project membership, command idempotency, revision guard, tombstone이
-있는 순서형 change feed를 도입합니다.
+이 표는 구현된 공유 저장소 제품을 설명합니다. 현재 `source_id` 모델이 적대적인
+멀티테넌트 SaaS 경계라는 주장이 아닙니다.
 
-SQLite / `libsqlite`가 기본 공용 저장소 backend입니다. 하나의 daemon 또는 HTTP
-server를 writer coordinator로 사용하세요. 선택형 redb backend는 embedded
-single-process workload에 적합하지만 single-writer file lock이 있으므로 여러
-에이전트는 공용 server를 경유하는 편이 실용적입니다.
+SQLite 3.51 WAL(`libsqlite`)이 통합 공용 저장소 엔진입니다. 여러 프로세스에서
+지속적인 동시 쓰기가 발생하면 `store.lock_retry_ms = 5000`을 설정하거나 하나의
+`aidememo daemon` / `mcp-serve` 코디네이터를 사용하세요.
 
 ## 참조 아키텍처
 
@@ -93,6 +92,51 @@ Entity name과 entity type은 한 저장소 안에서 공용 ontology로 유지�
 `source_id`는 협력하는 팀을 위한 강한 partition이지 적대적인 multi-tenant
 database boundary가 아닙니다. Entity 이름, resource 사용량, administrator
 접근까지 공유하면 안 되는 경우 별도 저장소를 사용하세요.
+
+## Rex 탭 격리, `|` 연결 읽기 및 클러스터 동기화
+
+[Rex](REX.md) 안에서 실행할 때 `rex.tab_isolation = true`(기본값)는 각 Rex
+탭(`window_id`)에 `~/.aidememo/rex-sessions.json`의 `host_id::window_id` 키를
+기준으로 전용 쓰기 네임스페이스 `rex-tab:<window_id>`를 할당합니다. 같은 탭
+안에서 분할된 패인은 이 네임스페이스를 자동으로 공유하고, 서로 다른 탭은
+기본적으로 격리됩니다.
+
+쓰기 출처를 합치지 않으면서 탭이나 Rex 세션 사이에서 메모리를 함께 조회해야
+한다면 링크를 연결하세요.
+
+```bash
+# 다른 탭, 전체 Rex 세션, 또는 공용 그룹 연결
+aidememo rex link "Future:Build Tab"
+aidememo rex link --session Future
+aidememo rex link --group team-sprint "Worker Tab"
+
+# 현재 탭에서 특정 연결 제거 또는 전체 초기화
+aidememo rex unlink "Review Tab"
+aidememo rex unlink --all
+```
+
+쓰기는 항상 현재 탭의 기본 `source_id`에 귀속되며, 읽기는 기본 네임스페이스와
+연결된 소스를 `|`로 결합(`rex-tab:A|rex-tab:B`)해 조회합니다. `aidememo rex
+move-tab`으로 탭을 다른 Rex 세션으로 옮겨도 기존 `source_id`와
+`session_history` 계보가 그대로 유지됩니다.
+
+여러 Rex 호스트에서는 한 호스트를 Primary로 승격하고 Client 호스트에서 암호화된
+`rex -S` SSH 터널로 합류하세요.
+
+```bash
+# Primary 호스트
+aidememo rex promote --port 3030 --rex-host primary-box
+
+# Client 호스트
+aidememo rex join --rex-host primary-box --port 3030 --tunnel \
+  --token-file ~/.aidememo/primary.token
+aidememo rex sync
+aidememo rex leave
+```
+
+`aidememo rex sync`는 `rex.primary_url`을 대상으로 로컬 Client의 델타를 push하고
+Primary의 변경 사항을 증분 pull하며, `aidememo rex leave`는 노드를 단독 `local`
+모드로 되돌립니다.
 
 ## 로컬 에이전트가 한 프로젝트 공유
 

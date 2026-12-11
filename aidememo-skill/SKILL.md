@@ -16,9 +16,8 @@ metadata:
 
 # AideMemo (`aidememo`)
 
-Structured local wiki: SQLite store by default, optional redb backend, BM25 +
-semantic vectors, and entity graph.
-All operations are offline and private.
+Structured local wiki: single-engine SQLite WAL store, BM25 + semantic vectors,
+and entity graph. All operations are offline and private.
 
 ## Quick reference
 
@@ -247,10 +246,26 @@ hits, optionally pass that `session_id` (with the fact_id and a boolean)
 to `aidememo_feedback` — the adapter retrains on this signal (`aidememo adapt
 train`) and live ranking nudges toward facts you confirmed were useful.
 
+## Rex Terminal Auto-Scoping & Handoff
+
+Inside a Rex terminal pane (`$REX_BLOCK` is set), `aidememo` CLI and MCP
+automatically scope writes to the active Tab (`rex-tab:<window_id>`) using the
+host store configured by `aidememo rex setup` (`~/.aidememo/store.sqlite`) — no
+extra `--store` or `--source-id` flags are needed:
+
+```bash
+aidememo rex session-start --agent claude     # inspect current tab scope + pending handoffs
+aidememo rex tabs                             # list tabs across all Rex sessions (work, Future)
+aidememo rex link <tab>                       # share memory symmetrically with another tab
+aidememo rex hosts --probe                    # compare host load/RAM for offloading
+aidememo handoff send <actor> <session> --rex-host auto --with-patch --focus "..." --done-when "..."
+```
+
 ## Install
 
-If `aidememo` is on your PATH, the binary self-installs into the agent of your
-choice:
+If `aidememo` is on your PATH, run `aidememo rex setup` inside Rex (recommended)
+to configure `~/.aidememo/store.sqlite`, register MCP + skills across detected
+agents, and install `SessionStart` hooks, or install per agent individually:
 
 ```bash
 aidememo skill install --target claude     # → ~/.claude/skills/aidememo/

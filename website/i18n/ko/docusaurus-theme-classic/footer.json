@@ -11,6 +11,10 @@
     "message": "개요",
     "description": "The label of footer link with label=Overview linking to /docs/INTRODUCTION"
   },
+  "link.item.label.Rex Memory Layer": {
+    "message": "Rex 메모리 레이어",
+    "description": "The label of footer link with label=Rex Memory Layer linking to /docs/REX"
+  },
   "link.item.label.Architecture": {
     "message": "아키텍처",
     "description": "The label of footer link with label=Architecture linking to /docs/ARCHITECTURE"

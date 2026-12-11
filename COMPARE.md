@@ -4,12 +4,15 @@ This page lays out where AideMemo sits in the 2026 agent-memory landscape
 and what it's meaningfully better (or worse) at than its neighbours.
 The category is crowded — pick the right tool.
 
-> **Bottom line:** AideMemo is an SDK-first agent-memory system with a
-> lightweight temporal knowledge graph underneath. It ships as one Rust binary
-> with one embedded SQLite file by default; redb remains an optional Cargo
-> feature. Code-executing agents can use `aidememo-agent-sdk`, while model-visible
-> tools are available over stdio and HTTP MCP. The default memory loop is local
-> and does not call an external LLM.
+> **Bottom line:** AideMemo is the local-first Memory Layer for
+> [Rex](https://www.superlogical.com/rex) and coding agents (Claude Code, Codex,
+> Antigravity, Hermes, pi, Cursor, OpenClaw, OpenCode), backed by a lightweight
+> temporal knowledge graph and CAS handoff pointers. It ships as one Rust binary
+> with one embedded SQLite file by default — powered by **SQLite 3.51 WAL**
+> (**FTS5 + JSONB + optional HNSW**). Code-executing agents can use
+> `aidememo-agent-sdk`, while model-visible tools are available over stdio and
+> HTTP MCP (`29 MCP tools`). The default memory loop is local and makes no
+> external LLM API calls, while high-level Fleet Control remains above AideMemo.
 
 ## Category map
 
@@ -17,13 +20,13 @@ The category is crowded — pick the right tool.
 |---|---|---|
 | Cloud-first SaaS | [mem0 managed](https://mem0.ai/), [Zep](https://www.getzep.com/) | data egress, vendor lock, network round-trip per call |
 | Self-hosted server | [mem0 OSS](https://github.com/mem0ai/mem0), [Letta](https://github.com/letta-ai/letta), [Graphiti](https://github.com/getzep/graphiti) | Python + Postgres + Qdrant + Neo4j footprint |
-| Local MCP server | mem0 OpenMemory MCP, [Supermemory](https://supermemory.ai/), OMEGA, **AideMemo** | (most don't have validity windows or graph traversal) |
+| Local MCP server | mem0 OpenMemory MCP, [Supermemory](https://supermemory.ai/), OMEGA, **AideMemo** | (most don't have validity windows, graph traversal, or terminal topology integration) |
 | Memory OS | [Letta (MemGPT)](https://github.com/letta-ai/letta) | Python runtime, single-language ecosystem |
 | Observational | [Mastra](https://mastra.ai/), MemPalace | requires a hosted LLM call per insert |
 | Temporal KG | [Graphiti / Zep](https://github.com/getzep/graphiti) | Neo4j install, Python-only client |
 
-AideMemo lives in **Local MCP server + Temporal KG hybrid**, and within
-that slice carries the smallest footprint.
+AideMemo lives in **Local MCP server + Temporal KG + Rex-native working memory**,
+and within that slice carries the smallest operational footprint.
 
 ## Head-to-head
 
@@ -32,39 +35,41 @@ that slice carries the smallest footprint.
 |  | mem0 | aidememo |
 |---|---|---|
 | Default deployment | Managed cloud | Local single binary |
-| Open-source local | mem0 OSS = Python + 3 services | 1 Rust binary + 1 file |
-| MCP server | OpenMemory MCP (separate package) | Built-in (`aidememo mcp`) |
+| Open-source local | mem0 OSS = Python + 3 services | 1 Rust binary + 1 SQLite 3.51 WAL file |
+| MCP server | OpenMemory MCP (separate package) | Built-in (`aidememo mcp`, 29 MCP tools) |
 | Conversation auto-extract | Yes (LLM-driven) | Heuristic / agent-assisted (`aidememo_extract`, `fact_add_many`) |
-| Validity windows | No (snapshot model) | Yes (`as_of` replay) |
-| Polyglot bindings | Python first | Python · Node · Elixir · C, all in-process |
+| Validity windows | No (snapshot model) | Yes (`as_of` replay + `supersede`) |
+| Polyglot bindings | Python first | Python and Node (2 native in-process bindings) |
+| Rex terminal integration | No | Zero-config `aidememo rex setup`, `$REX_BLOCK` 4-tier scoping, `--rex-wake` / spare-host handoff |
 | Importance / pinning | Yes | Yes (`aidememo_fact_pin` + `aidememo_pinned_context`) |
 
 **Pick mem0 if** you want managed cloud and LLM-grade extraction out of the box.
-**Pick aidememo if** you want everything local, no service to run, and the wiki to live next to the code.
+**Pick aidememo if** you want everything local in SQLite 3.51 WAL, no service to run, and memory wired directly into Rex and your coding agents.
 
 ### vs **Letta** (memory-OS philosophy)
 
 |  | Letta | aidememo |
 |---|---|---|
-| Architecture | Stateful agent runtime + memory tiers | Stateless library + MCP, agent stays where it is |
-| Memory hierarchy | Core / archival baked in | `pinned: bool` tier on facts |
+| Architecture | Stateful agent runtime + memory tiers | Stateless library + MCP + CAS handoff pointers, agent stays where it is |
+| Memory hierarchy | Core / archival baked in | `pinned: bool` tier + cold archive on facts |
 | Self-editing memory | Yes — agent rewrites its own context | No — agent calls `fact_add` / `fact_supersede` explicitly |
-| Polyglot | Python only | 4 native bindings |
+| Polyglot | Python only | 2 native bindings (Python and Node) |
+| Terminal & pane topology | No | Rex `Host -> Session -> Tab -> Pane` binding (`$REX_BLOCK`) + `rex link` |
 | Footprint | Python server + DB | Single binary |
 
 **Pick Letta if** you want a full agent runtime that manages its own memory pages.
-**Pick aidememo if** you bring your own agent (Claude Code, Cursor, Codex CLI) and want the memory layer to be pluggable.
+**Pick aidememo if** you bring your own terminal and coding agents (Rex, Claude Code, Codex, Antigravity, Cursor) and want a clean Memory Layer without Fleet Control lock-in.
 
 ### vs **Graphiti / Zep** (temporal knowledge graphs)
 
 |  | Graphiti | aidememo |
 |---|---|---|
 | Validity windows | Yes — pioneered the model | Yes — same `superseded_at` semantics |
-| Graph store | Neo4j | Embedded SQLite by default; optional redb Cargo feature |
+| Graph store | Neo4j | Embedded SQLite 3.51 WAL (FTS5 + JSONB + optional HNSW) |
 | Community detection | Yes | No |
-| Hybrid retrieval | Yes (vector + graph) | Yes (BM25 + HNSW + cross-encoder rerank + adapter) |
+| Hybrid retrieval | Yes (vector + graph) | Yes (FTS5 BM25 + HNSW + cross-encoder rerank + adapter) |
 | Setup | Neo4j install + Python | `scripts/install.sh` or `cargo install --git ...` |
-| Bindings | Python | 4 native (Py / Node / Elixir / C) |
+| Bindings | Python | 2 native (Python and Node) |
 | Default write path | LLM-aided entity extraction | Deterministic / explicit local capture; optional extractor |
 | Benchmark evidence | Follow the project's current published reports | Versioned AideMemo evidence and caveats live in `docs/EVIDENCE.md` and `docs/MEASUREMENTS.md` |
 
@@ -79,23 +84,23 @@ database and prefer an explicit, zero-external-LLM default write path. See
 
 |  | OMEGA | aidememo |
 |---|---|---|
-| Product emphasis | LongMemEval-oriented memory pipeline | Portable SDK memory for coding agents |
-| Embedding | BGE-based retrieval in the published OMEGA report | Multilingual model2vec default; opt-in `bge-small-en-v1.5` for English paraphrase-heavy memory |
-| Storage | SQLite + sqlite-vec | SQLite default; optional redb Cargo feature |
-| Bindings | Python only | **Py / Node / Elixir / C** in-process |
+| Product emphasis | LongMemEval-oriented memory pipeline | Local-first Memory Layer for Rex and coding agents |
+| Embedding | BGE-based retrieval in the published OMEGA report | Multilingual model2vec default; opt-in `bge-small-en-v1.5` or `lfm-sidecar` |
+| Storage | SQLite + sqlite-vec | SQLite 3.51 WAL (FTS5 + JSONB + optional HNSW) |
+| Bindings | Python only | **Python and Node** in-process |
 | Model-visible tools | OMEGA-specific tool surface | 29 MCP tools + CLI |
-| Default capture | LLM-aided | Deterministic / explicit; opt-in LLM |
+| Default capture | LLM-aided | Deterministic / explicit; opt-in LLM / local SLM |
 | Encryption at rest | AES-256 | ❌ (relies on OS-level FS encryption) |
-| Hook-based auto-capture | Built-in deeply integrated | aidememo-skill/hooks/ 3 scripts (manual install) |
+| Hook-based auto-capture | Built-in deeply integrated | `aidememo rex setup` hooks + `aidememo-skill/hooks/` |
 | Forgetting | 5 mechanisms (SHA-256 dedup, 0.85 evolution, TTL, Jaccard compaction, conflict detection) | 4 (exact dedup, atomic conflict, semantic dedup, TTL — all via `aidememo consolidate`) |
-| Multi-store | ❌ | ✅ `aidememo project create/use` |
+| Multi-store & topology | ❌ | ✅ `aidememo project create/use`, `rex-tab:<window_id>` isolation, multi-host `rex sync` |
 
 **Pick OMEGA if** your main objective is a specialized LongMemEval-style memory
 pipeline and its capture/runtime trade-offs fit your deployment.
 
-**Pick AideMemo if** you want a multilingual local default, four native
-bindings, multi-store support, zero external-LLM cost on the default write path,
-and the ability to bring your own reader. See
+**Pick AideMemo if** you want a multilingual local default, Python and Node
+native bindings, Rex 4-tier topology scoping, multi-store support, and
+zero-external-LLM cost on the default write path. See
 [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md) for versioned measurements rather
 than treating this comparison page as a benchmark ledger.
 
@@ -103,84 +108,97 @@ than treating this comparison page as a benchmark ledger.
 
 |  | beads | aidememo |
 |---|---|---|
-| Primary unit | Issues + dependencies | Entities + facts (with typed relations) |
+| Primary unit | Issues + dependencies | Entities + facts (with typed relations) + CAS handoff pointers |
 | Killer verb | `bd ready` (next unblocked issue) | `aidememo query` (search + traverse + recent in one) |
-| Storage | Embedded Dolt (MySQL-compat) | SQLite default; optional redb Cargo feature |
-| Concurrent / branch writes | Git-style cell merge | SQLite same-host writers; daemon for a warm shared path; append-only branch segment merge |
-| Free-text search | SQL `LIKE` | BM25 + semantic + rerank |
+| Storage | Embedded Dolt (MySQL-compat) | SQLite 3.51 WAL (FTS5 + JSONB + optional HNSW) |
+| Concurrent / branch writes | Git-style cell merge | SQLite 3.51 WAL same-host writers; daemon for a warm shared path; append-only branch segment merge |
+| Free-text search | SQL `LIKE` | FTS5 BM25 + semantic HNSW + rerank |
+| Terminal orchestration | No | Rex integration (`aidememo rex setup`, `--rex-wake`, `--via rex`, `--rex-host auto --with-patch`) |
 | Performance evidence | Follow the current beads benchmark | AideMemo measurements are reported with backend and execution-envelope caveats |
 
 **Pick beads if** you want a multi-agent dependency-aware issue tracker with git-style merge.
-**Pick aidememo if** you want fast hybrid retrieval over a knowledge graph.
+**Pick aidememo if** you want fast hybrid retrieval over a temporal knowledge graph plus Rex-aware session handoff.
 
 ## Where aidememo wins on its own merits
 
-1. **Single-binary local-first.** Install from Git or the one-line installer;
-   no Python, Postgres, Qdrant, or Neo4j service is required for the default
-   path.
+1. **Single-binary SQLite 3.51 WAL local-first.** Install from Git or the
+   one-line installer; one embedded SQLite 3.51 WAL store gives you FTS5 BM25,
+   JSONB analytics (`aidememo analytics`), temporal validity, and optional HNSW
+   with no Postgres, Qdrant, or Neo4j service required.
 
-2. **SDK-first for code-executing agents.** `aidememo-agent-sdk` gives agents a
+2. **Rex terminal topology & spare-host handoff.** Pair AideMemo with
+   [Rex](https://www.superlogical.com/rex) via zero-config
+   `aidememo rex setup --force` for `$REX_BLOCK` 4-tier topology scoping
+   (`Host -> Session -> Tab -> Pane`), `rex-tab:<window_id>` write isolation
+   with symmetric `rex link` cross-tab reads, `OSC 7501`/`7577` status and
+   resume hooks, live-pane `--rex-wake`, and `--rex-host auto --with-patch`
+   spare-host offload across a Primary/Client cluster.
+
+3. **Clean 3-layer split (no Fleet Control entanglement).** Rex owns the
+   Execution Plane, AideMemo owns the low-level Memory + CAS Handoff Pointer
+   Plane, and coding agents consume it via MCP, SDK, CLI, or bindings — leaving
+   high-level Fleet Control (queues, leases, retries, board policy) cleanly
+   above AideMemo.
+
+4. **SDK-first for code-executing agents.** `aidememo-agent-sdk` gives agents a
    programmable memory working set: `Memory.open`, `search_rows`,
    `coverage_by`, `aggregate_many`, and `remember`. MCP remains the
    model-visible tool path when the agent should call tools directly.
 
-3. **MCP-native on both transports.** stdio (`aidememo mcp`) for in-editor
+5. **MCP-native on both transports.** stdio (`aidememo mcp`) for in-editor
    agents, HTTP/SSE (`aidememo mcp-serve`) for shared / remote clients —
    the same 29-tool surface served by the same dispatcher in-process Rust.
 
-4. **Polyglot in-process bindings.** Python · Node · Elixir · C all
-   call the same `AideMemo` API directly without IPC. Lets editor
-   plugins, IDE extensions, and CLI tools share the wiki without a
-   service intermediary.
+6. **Python and Node in-process bindings.** `aidememo-python` and `aidememo-napi`
+   call the same `aidememo-core` API directly without IPC, letting editor
+   plugins, IDE extensions, and CLI tools share the store without a service
+   intermediary.
 
-5. **Hybrid retrieval without an external vector DB.** BM25 + HNSW,
-   type-aware ranking, optional in-process cross-encoder rerank, and a
-   per-fact adapter are all available locally. The TEI integration adds
-   remote embedding / rerank services as an opt-in layer.
+7. **Hybrid retrieval without an external vector DB.** FTS5 BM25 + HNSW,
+   type-aware ranking, optional in-process cross-encoder rerank, and opt-in
+   local MLX LFM sidecars are available locally without an external vector
+   service.
 
-6. **Validity windows.** `aidememo fact supersede` + `--as-of <date>` reproduces past state. Graphiti has this; mem0 / Letta don't.
-
-7. **Agent guardrails inline.** `aidememo_fact_add` returns `existing_similar`
-   (BM25 dedup hint) and `entity_name_alternatives` (typo warning) in
-   the same response — observable side effects that cloud SaaS
-   provides only through a UI.
-
-8. **Measured performance with explicit envelopes.** Backend, daemon warmth,
-   model readiness, and dataset shape are recorded with the result. The public
-   scorecard links to the reproducible command or artifact instead of carrying
-   an unversioned cross-product multiplier here.
+8. **Validity windows & inline agent guardrails.** `aidememo fact supersede` +
+   `--as-of <date>` reproduces past state, while `aidememo_fact_add` returns
+   `existing_similar` (BM25 dedup hint) and `entity_name_alternatives` (typo
+   warning) inline in the same response.
 
 ## Where aidememo lags (be honest)
 
 | Gap | What's missing | Status |
 |---|---|---|
 | LLM-grade auto-extraction | Some peers pre-curate chat at insert time with an LLM; AideMemo's default `aidememo_extract` path is heuristic. | An agent can feed reviewed structured output to `aidememo_fact_add_many`; AideMemo keeps this explicit so the default path stays local-first and zero-token. |
+| Fleet Control / scheduler | AideMemo deliberately does not act as a message broker, job queue, or renewable-lease supervisor. | High-level Fleet Control belongs above AideMemo (for example, Hermes Kanban or an external orchestrator) using AideMemo's CAS handoff pointers. |
 | LongMemEval specialization | Systems with deeper capture hooks and benchmark-specific prompting can optimize harder for LongMemEval. | AideMemo publishes its dated retrieval and reader results in `docs/MEASUREMENTS.md`; this page does not duplicate volatile scores. |
-| Distributed conflict resolution | beads has git-style cell merge; AideMemo does not merge arbitrary concurrent edits. | SQLite supports small same-host writer groups, `aidememo mcp-serve` provides one warm shared path, and branch logs import append-only segments idempotently. General distributed conflict resolution remains out of scope. |
+| Distributed conflict resolution | beads has git-style cell merge; AideMemo does not merge arbitrary concurrent edits. | SQLite 3.51 WAL supports same-host writer groups, `aidememo mcp-serve` provides one warm shared path, and branch logs import append-only segments idempotently. |
 | Community / cluster detection | Graphiti groups related entities into communities. | Not implemented; out of scope for v0.x. |
 | Cloud-managed multi-tenant ops | SaaS peers partition users and operate the service for you. | `source_id` scopes facts/search inside one store and projects provide hard local isolation, but AideMemo does not try to be hosted multi-tenant infrastructure. |
-| Entity centrality | Zep / Graphiti boost facts on central nodes. | AideMemo ships `search.entity_centrality_weight` (commit `0d67e47`); default off but turning it on adds `1 + w * log10(1 + max_fact_count)` to the rrf weight. |
+| Entity centrality | Zep / Graphiti boost facts on central nodes. | AideMemo ships `search.entity_centrality_weight`; default off, turning it on adds `1 + w * log10(1 + max_fact_count)` to the RRF weight. |
 
 ## When AideMemo Is The Right Call
 
+- You run coding agents inside [Rex](https://www.superlogical.com/rex) (or across
+  multiple coding-agent CLIs) and want shared working memory scoped cleanly to
+  your `Host -> Session -> Tab -> Pane` topology.
 - Your agent needs project memory that survives across IDEs / model
   vendors / agent runtimes — not memory tied to one SaaS account.
-- You want the wiki to live in the repo (or alongside it) and be reproducible:
-  one SQLite file by default, with optional redb when its trade-offs fit.
-- You're embedding into an editor extension / IDE plugin / CLI tool
-  and need the in-process API rather than a network call.
+- You want one embedded SQLite 3.51 WAL file (`FTS5 + JSONB + optional HNSW`)
+  living alongside the repo or host with zero external database services.
+- You're embedding into a Python or Node tool/extension and want an in-process
+  API rather than a network call.
 - You like Graphiti's temporal model but don't want to install Neo4j.
-- You're allergic to vendor lock-in and Python service stacks.
 
 ## When AideMemo Is The Wrong Call
 
 - You need cloud-managed multi-tenant memory across thousands of users.
 - You need state-of-the-art chat extraction (use a hosted LLM there).
-- You need distributed multi-writer merge.
+- You need distributed multi-writer cell merge or a full Fleet Control job scheduler.
 - You need a memory-OS runtime that rewrites the agent's prompt for it.
 
 ## See also
 
+- [`docs/REX.md`](docs/REX.md) — Rex terminal topology, `aidememo rex setup`, and multi-host handoff
 - [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md) — benchmark and agent-UX measurement ledger
 - [`docs/SDK_POSITIONING.md`](docs/SDK_POSITIONING.md) — SDK promotion criteria and product positioning
 - [`bench/multi-agent/README.md`](bench/multi-agent/README.md) — multi-agent scenario benchmarks

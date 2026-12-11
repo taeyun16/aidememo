@@ -16,7 +16,7 @@ deterministic code plus optional local embedding sidecars.
 
 | Surface | Default behavior | External LLM call? | Local model load? | Opt-in upgrade |
 |---|---|---:|---:|---|
-| Store | SQLite file with local BM25 and graph indexes | No | No | redb backend, S3 backup/branch transport |
+| Store | SQLite file with local BM25 and graph indexes | No | No | S3 backup/branch transport |
 | `fact add` / MCP writes | Preserve explicit `fact_type`; if omitted, use deterministic strong-cue inference and otherwise store `note` | No | No | shadow `fact_type_hint` logs and reviewed LFM LoRA sidecar |
 | Privacy guard | Disabled until configured; no PII model is loaded on the default path | No | No | local OpenAI Privacy Filter sidecar before persistence |
 | Search | BM25 probe first; `search.auto_hybrid=true` promotes only weak lexical probes when the semantic sidecar is ready | No | No for confident BM25 or missing sidecar | force `--hybrid`, MLX LFM embedding sidecar, fastembed/BGE eval path |
@@ -151,10 +151,9 @@ For scripts and CI, prefer explicit store paths:
 aidememo --store ./project.sqlite query "release checklist"
 ```
 
-Keep the file suffix aligned with the backend (`.sqlite` for SQLite /
-`libsqlite`, `.redb` for redb). The suffix is not required by the storage
-engine, but `aidememo doctor` warns when `store.backend` and the path extension
-point to different persistence layers because that is easy to misread later.
+Use the `.sqlite` file suffix for SQLite / `libsqlite` stores. The suffix is not
+required by the storage engine, but `aidememo doctor` warns when `store.backend`
+and the path extension do not match because that is easy to misread later.
 
 ## Use source scoping
 
@@ -205,9 +204,7 @@ SQLite is the default backend. It uses WAL mode, starts writes with
 retries collisions with 20–150 ms jitter until the total
 `store.lock_retry_ms` budget is exhausted. The same budget also covers SQLite
 PRAGMA/schema initialization, so several fresh Codex/Hermes processes can open
-one new store without failing immediately on `database is locked`. The optional
-redb backend uses the total budget to retry opening the store when another
-process holds redb's exclusive file lock.
+one new store without failing immediately on `database is locked`.
 
 For shared writes, run one daemon:
 
@@ -215,9 +212,8 @@ For shared writes, run one daemon:
 aidememo --backend libsqlite daemon start --store ~/.aidememo/team.sqlite --port 3000
 ```
 
-Daemon auto-discovery is backend-aware. A daemon started for the same path with
-`redb` will not be reused by a CLI invocation configured for `sqlite` /
-`libsqlite`, and vice versa.
+Daemon auto-discovery matches the configured SQLite store path and backend
+(`sqlite` / `libsqlite`).
 
 For brief local contention, configure the wait budget:
 
@@ -307,9 +303,10 @@ embedding default. Keep first-stage retrieval behind the BM25-first auto-hybrid
 gate, treat fact-type output as a review-only shadow hint, and use reranking
 only after candidate recall is already high.
 
-See [Liquid AI LFM Experiments](LFM_EXPERIMENTS.md) for model placement,
-sidecar setup, training, and evaluation procedures. The concise claim summary
-remains in [Evidence](EVIDENCE.md#model-placement).
+The standalone LFM evaluation scripts have moved outside this repository; see
+[Evidence](EVIDENCE.md#model-placement) and
+[Measurements](MEASUREMENTS.md#lfm-model-placement-strategy) for the recorded
+claim summary and historical ledger.
 
 ## Back up a store
 

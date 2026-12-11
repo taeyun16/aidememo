@@ -40,8 +40,8 @@ mise install
 mise run ci-lint
 
 # Rust-only fallback if you do not use mise.
-rustup toolchain install 1.96.0 --component rustfmt --component clippy
-# Workspace MSRV is 1.95; CI/development parity is pinned to 1.96.0.
+rustup toolchain install 1.100.0 --component rustfmt --component clippy
+# Workspace MSRV is 1.95; CI/development parity is pinned to 1.100.0.
 
 # Recommended
 brew install lefthook                    # or `npm i -g lefthook`
@@ -58,7 +58,6 @@ the situation calls for it (very rare).
 |---|---|---|
 | pre-commit | `cargo fmt --all -- --check` | `cargo fmt --all` |
 | pre-commit | `cargo check --features semantic` | fix the errors |
-| pre-commit (Elixir only) | `mix format --check-formatted` | `mix format` |
 | pre-push | `cargo clippy --features semantic -- -D warnings` | fix or `#[allow(…)]` with reason |
 | pre-push | `cargo doc --workspace --no-deps --features semantic` | fix rustdoc warnings |
 | pre-push | `cargo test -p aidememo-core --features semantic` | fix the test |
@@ -67,8 +66,7 @@ the situation calls for it (very rare).
 | CI | all of the above + `cargo doc -D warnings` + macOS test matrix | — |
 
 Workspace lints (`Cargo.toml`) already deny `unwrap_used`, `panic`,
-`dbg_macro` and `unsafe_code` (the `aidememo-ffi` and `aidememo-nif` crates opt out
-of the `unsafe_code` deny because they intentionally bridge raw pointers).
+`dbg_macro` and `unsafe_code`.
 
 ## Testing
 
@@ -82,7 +80,7 @@ cargo test -p aidememo-cli --bin aidememo                       # CLI parsing + 
 ./scripts/ci-local.sh
 ```
 
-Bindings (Python / Node / Elixir / C) are not part of the default
+Bindings (Python / Node) are not part of the default
 `cargo test` flow because they need external toolchains. Run them
 explicitly when touching binding code:
 
@@ -94,20 +92,7 @@ explicitly when touching binding code:
 
 # Node
 ( cd crates/aidememo-napi && npm install && npm run build && node tests/smoke.js )
-
-# Elixir
-( cd crates/aidememo-nif && mix test )
-
-# C-FFI
-cargo build -p aidememo-ffi --release
-cc crates/aidememo-ffi/example/smoke.c \
-   -I crates/aidememo-ffi/include target/release/libaidememo_ffi.a \
-   $LIBS -o /tmp/aidememo-ffi-smoke && /tmp/aidememo-ffi-smoke
 ```
-
-`$LIBS` on macOS:
-`-framework CoreFoundation -framework Security -framework SystemConfiguration`.
-On Linux: `-lpthread -ldl -lm`.
 
 ## Documentation and localization
 

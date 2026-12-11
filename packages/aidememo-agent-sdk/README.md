@@ -241,9 +241,8 @@ This matches `aidememo mcp-install --source-id <namespace> --actor-id
 <installation-alias>`; handoff calls use the same actor default for routing.
 
 `storage_backend` is optional and matches the CLI/native binding selector:
-omit it or pass an empty string for the compiled default, pass `"sqlite"` or
-`"libsqlite"` for the default local SQLite backend, or pass `"redb"` when the
-installed native binding / CLI was built with the Cargo `redb` feature. The SDK
+omit it or pass an empty string for the compiled default, or pass `"sqlite"` or
+`"libsqlite"` to select SQLite explicitly. The SDK
 passes the selector to both the `aidememo-python` fast path and the CLI fallback
 (`aidememo --backend ...`).
 

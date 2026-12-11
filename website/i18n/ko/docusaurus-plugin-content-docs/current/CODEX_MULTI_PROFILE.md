@@ -107,8 +107,8 @@ edge를 만듭니다. 전체 Codex 채팅을 저장하거나 재생하지 않고
 AideMemo는 WAL 모드와 `BEGIN IMMEDIATE`를 사용하고, 짧은 SQLite busy timeout과
 `store.lock_retry_ms` 범위의 지터 재시도를 결합합니다.
 
-동시 쓰기가 많거나 선택형 redb 백엔드를 사용한다면 HTTP MCP 서버 하나를 실행하고
-두 프로필이 같은 서버를 사용하게 합니다.
+동시 쓰기가 많다면 HTTP MCP 서버 하나를 실행하고 두 프로필이 같은 서버를
+사용하게 합니다.
 
 ```bash
 AIDEMEMO_SOURCE_ID=project:aidememo \

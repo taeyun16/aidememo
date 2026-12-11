@@ -30,22 +30,15 @@ are documented in their package READMEs:
 |---|---|---|---|
 | Python native | `aidememo-python` | Published on PyPI | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-python) |
 | Node.js | `aidememo-napi` | npm trusted-publisher workflow is ready; platform packages publish before the root wrapper | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-napi) |
-| Elixir | `aidememo_nif` | Local/path binding docs are ready; no Hex publish workflow yet | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-nif) |
-| C ABI | `aidememo-ffi` | Rust crate plus C header/linking docs | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-ffi) |
 
 All native bindings use the same backend selector as the CLI. Omitting the
 backend or passing an empty string uses the compiled default. Default builds
 include SQLite and can select it at open time (`backend="sqlite"` or
-`backend="libsqlite"` / `{ backend: "sqlite" }` or `{ backend: "libsqlite" }` /
-`backend: "sqlite"` or `backend: "libsqlite"` /
-`aidememo_open_with_backend(..., "sqlite")` or
-`aidememo_open_with_backend(..., "libsqlite")`). Build with Cargo `redb` when
-you need to open redb stores.
+`backend="libsqlite"` / `{ backend: "sqlite" }` or `{ backend: "libsqlite" }`).
 
 Branch-log helpers are currently exposed in the Python composition SDK,
-`aidememo-python`, `aidememo-napi`, and `aidememo_nif` for local branch
-artifacts through already-open handles. C ABI callers should use the CLI
-`aidememo branch ...` commands until the lower-level ABI needs that surface.
+`aidememo-python`, and `aidememo-napi` for local branch artifacts through
+already-open handles.
 
 ## Run an external Codex or Claude handoff
 
@@ -159,8 +152,6 @@ each operation that needs it:
 | `aidememo-agent-sdk` | `Memory.open(source_id=...)`, with per-call or per-item override | `Memory.open(actor_id=...)`, applied to workflow/fact writes |
 | `aidememo-python` | `source_id=` on source-aware reads, relations, workflow, and fact writes | `actor_id=` on workflow/fact writes or per `fact_add_many` item |
 | `aidememo-napi` | `sourceId` in options or the positional source argument documented by the method | `actorId` on workflow/fact writes or per batch item |
-| `aidememo_nif` | `source_id:` in operation options | `actor_id:` on fact writes or per batch item |
-| `aidememo-ffi` | `_scoped` functions, plus `source_id` in each batch item | `aidememo_fact_add_scoped` or `actor_id` in each batch item |
 
 This is not a hostile multi-tenant security boundary. Native SDK callers can
 choose another source, and entity names/types form a shared ontology. Use
@@ -168,10 +159,9 @@ separate stores for mutually untrusted tenants; use HTTP bearer identity
 bindings when authenticated agents must not override their assigned source.
 
 `storage_backend` is optional. It uses the same values as the CLI/native
-binding selector: omit it or pass an empty string for the compiled default,
-`"sqlite"` or `"libsqlite"` for the default local SQLite backend, or `"redb"`
-when the installed binding / CLI was built with Cargo `redb`. The SDK forwards
-the selector to both `aidememo-python` and the subprocess fallback
+binding selector: omit it or pass an empty string for the compiled default, or
+`"sqlite"` / `"libsqlite"` for the local SQLite backend. The SDK forwards the
+selector to both `aidememo-python` and the subprocess fallback
 (`aidememo --backend ...`).
 
 ## Search several topics

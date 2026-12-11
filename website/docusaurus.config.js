@@ -4,7 +4,7 @@ const darkCodeTheme = require('prism-react-renderer').themes.dracula;
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: 'AideMemo',
-  tagline: 'Local memory for coding agents.',
+  tagline: 'The local-first memory layer for Rex and coding agents.',
   url: 'https://aidememo.taeyun.me',
   baseUrl: '/',
   favicon: 'img/aidememo-logo.png',
@@ -71,7 +71,7 @@ const config = {
         {
           name: 'description',
           content:
-            'AideMemo gives coding agents local, typed project memory through one Rust binary, MCP, CLI, and a Python agent SDK.',
+            'AideMemo is the local-first memory layer for Rex terminal and coding agents: one Rust binary, SQLite 3.51 WAL, MCP, CLI, and a Python agent SDK.',
         },
         {
           name: 'keywords',
@@ -120,6 +120,10 @@ const config = {
               {
                 label: 'Overview',
                 to: '/docs/INTRODUCTION',
+              },
+              {
+                label: 'Rex Memory Layer',
+                to: '/docs/REX',
               },
               {
                 label: 'Architecture',

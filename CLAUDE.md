@@ -18,6 +18,10 @@ available without extra setup.
 
 ### Skills, slash commands, hooks
 
+- `aidememo rex setup --force` is the zero-config host bootstrap: installs Rex
+  Lua integration, promotes `~/.aidememo/store.sqlite`, runs `claude mcp add -s user`
+  so every Rex tab/repo shares MCP, installs the bundled skill, and wires a
+  Claude Code `SessionStart` hook (`aidememo rex session-start`).
 - `plugins/claude/` is the recommended self-contained plugin: MCP, focused
   skills, and hooks. Validate it with `claude plugin validate ./plugins/claude`.
 - `aidememo-skill/SKILL.md` is the standalone cross-agent skill. Install it

@@ -136,9 +136,23 @@ aidememo --store ./_meta/wiki.sqlite mcp-install --target codex \
 See [`Share Memory Across Codex Profiles`](CODEX_MULTI_PROFILE.md) for the complete
 handoff and concurrency pattern.
 
-## Install into a coding agent
+## Install into a coding agent and Rex
 
-After the CLI and store work, connect the agent using its native surface:
+If you run coding agents inside the Rex terminal multiplexer, one command
+installs the Rex Lua integration, promotes the default store to the shared
+`~/.aidememo/store.sqlite` WAL database (`store.lock_retry_ms = 5000`), and
+registers skills, user-scoped MCP servers, and `SessionStart` hooks for all
+detected agents:
+
+```bash
+aidememo rex setup --force
+```
+
+See [`Rex Memory Layer`](REX.md) for 4-tier tab isolation, live-pane handoffs,
+and multi-host cluster sync.
+
+For individual agent installation without Rex, connect each agent using its
+native surface:
 
 | Agent | Install path |
 |---|---|

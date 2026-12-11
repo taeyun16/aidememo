@@ -149,6 +149,8 @@ am handoff board --stale-after 1h --include-completed
 이것으로 자동 왕복이 끝납니다. 발신자가 다음 목표를 명시하고, 수신 계정이
 같은 세션을 이어서 작업하며, 반환 결과도 그 세션에 연결됩니다. 수동 수신자,
 identity 필드, timeout, heartbeat, Hermes 경계는
-[`추적 작업 핸드오프`](HANDOFF.md)에서 이어서 확인하세요.
+[`추적 작업 핸드오프`](HANDOFF.md)에서 이어서 확인하세요. Rex 패인 안에서
+단일 명령 부트스트랩(`aidememo rex setup --force`)과 탭 격리 멀티 에이전트
+워크플로를 사용하려면 [`Rex 메모리 레이어`](REX.md)로 이어가세요.
 
 이제 CLI, MCP, SDK에서 사용할 수 있는 로컬 메모리 저장소가 준비됐습니다.

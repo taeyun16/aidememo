@@ -1,0 +1,110 @@
+# AideMemo Plugin for Rex
+
+<p>
+  <img src="../../website/static/img/aidememo-logo.png" alt="AideMemo logo" width="48" height="48">
+  <img src="../../website/static/img/rex-icon.png" alt="Rex logo" width="48" height="48">
+</p>
+
+Lua 5.1 integration for [Rex](https://www.superlogical.com/rex) (`>= 1.0.1`),
+adding AideMemo command-palette actions, OSC 7577 resume trust rules, and an
+event listener for OSC 7501 status updates across Rex sessions.
+
+For the architecture and full multi-agent workflow guides, see
+[docs/REX.md](../../docs/REX.md) and
+[setup-rex.md](../../aidememo-skill/setup-rex.md)
+([한국어](../../aidememo-skill/setup-rex.ko.md)).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `aidememo.lua` | Rex config module (`require("aidememo")`): resume trust rules + 8 palette actions. |
+| `aidememo-events.lua` | `rex do` event script: watches `terminal.program_status_changed` and `terminal.child_exited` across sessions. |
+
+## Install
+
+Run one-command auto-bootstrap to install the Lua files, promote the default
+host-shared SQLite store (`~/.aidememo/store.sqlite` with
+`store.lock_retry_ms = 5000`), register agent skills/MCP, and configure
+`SessionStart` hooks:
+
+```bash
+aidememo rex setup --force
+```
+
+Or link/copy both Lua files manually into your Rex configuration directory
+(`~/.config/rex`, or `$XDG_CONFIG_HOME/rex`):
+
+```bash
+mkdir -p ~/.config/rex
+ln -sf "$(pwd)/plugins/rex/aidememo.lua" ~/.config/rex/aidememo.lua
+ln -sf "$(pwd)/plugins/rex/aidememo-events.lua" ~/.config/rex/aidememo-events.lua
+```
+
+Load the module from `~/.config/rex/init.lua`:
+
+```lua
+require("aidememo")
+
+-- Optional keybindings:
+rex.bind("alt+m > s", "aidememo_search")
+rex.bind("alt+m > r", "aidememo_remember")
+rex.bind("alt+m > b", "aidememo_handoff_board")
+rex.bind("alt+m > c", "aidememo_session_canvas")
+rex.bind("alt+m > w", "aidememo_workspace")
+rex.bind("alt+m > l", "aidememo_tab_link")
+rex.bind("alt+m > h", "aidememo_hosts")
+rex.bind("alt+m > p", "aidememo_prime_pane")
+```
+
+Validate and reload Rex:
+
+```bash
+rex config check
+rex config reload
+rex actions
+```
+
+## Actions
+
+| Action name | Palette title | What it does |
+|---|---|---|
+| `aidememo_search` | `AideMemo: Search Memory…` | Prompts for a query, runs `aidememo --json search <q> -l 15`, opens the picked fact. |
+| `aidememo_remember` | `AideMemo: Remember Fact…` | Picks a fact type (`decision`, `lesson`, `error`, `convention`, `preference`, `note`), prompts for content, runs `aidememo fact add`. |
+| `aidememo_handoff_board` | `AideMemo: Handoff Board…` | Runs `aidememo --json handoff board --include-completed` and opens `aidememo handoff show <id>` on selection. |
+| `aidememo_session_canvas` | `AideMemo: Open Session Canvas` | Opens a kept-open tab running `aidememo session canvas`. |
+| `aidememo_workspace` | `AideMemo: Agent + Memory Split` | Opens a 65/35 horizontal split with a shell on the left and `session canvas` / `handoff board` on the right. |
+| `aidememo_tab_link` | `AideMemo: Link / Unlink Tab…` | Lists Rex Tabs across sessions and runs `aidememo rex link <window_id>` or `aidememo rex unlink --all`. |
+| `aidememo_hosts` | `AideMemo: Rex Hosts & Cluster…` | Inspects Rex cluster role/hosts, syncs from Primary (`aidememo rex sync`), or opens `rex hosts --probe` / `sessions` / `tabs`. |
+| `aidememo_prime_pane` | `AideMemo: Prime Current Agent Pane` | Runs `aidememo rex wake` on the active block to prime an already-open agent pane with tab scope and pending handoffs. |
+
+## Event Listener (OSC 7501 + Child Exit)
+
+Run the event script across all sessions:
+
+```bash
+rex do ~/.config/rex/aidememo-events.lua --all
+```
+
+When a pane running `aidememo` emits an OSC 7501 status of `done`, `blocked`,
+or `error` (or exits non-zero after reporting `app = "aidememo"`), the script
+logs the event via `rex.log` and displays a macOS notification (`osascript`)
+when running on macOS.
+
+## OSC 7577 Resume Trust Rules
+
+`aidememo.lua` registers three `resume.trust.*` rules (with underscore names,
+as required by Rex):
+
+- `resume.trust.aidememo_watch`: trusts `aidememo watch <dir under ~>` with
+  `--store`, `--project`, `--backend`, `--interval`, `-i`, `--search`.
+- `resume.trust.aidememo_serve`: trusts `aidememo mcp-serve` with
+  `--store`, `--project`, `--backend`, `--port`, `--bind`.
+- `resume.trust.aidememo_pending`: trusts `aidememo pending review` with
+  `--store`, `--project`, `--backend`.
+
+## Diagnostics
+
+Run `aidememo doctor` inside a Rex pane (or `aidememo --json doctor`) to verify
+pane detection (`REX_BLOCK`), `~/.config/rex/init.lua` configuration, and
+bound Rex sessions under the `"rex"` field.

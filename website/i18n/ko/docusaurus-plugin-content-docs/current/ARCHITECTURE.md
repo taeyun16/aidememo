@@ -16,19 +16,18 @@ flowchart TB
   codex["코딩 에이전트<br/>Codex / Claude Code / Cursor / Hermes"]
   human["CLI 사용자"]
   scripts["스크립트와 테스트"]
-  plugins["도구 개발자<br/>Python / Node / Elixir / C"]
+  plugins["도구 개발자<br/>Python / Node"]
 
   cli["aidememo-cli<br/>명령과 데몬"]
   mcp["MCP 전송<br/>stdio: aidememo mcp<br/>HTTP/SSE: aidememo mcp-serve"]
   sdk["aidememo-agent-sdk<br/>Memory.open / search_rows / remember"]
-  bindings["네이티브 바인딩<br/>aidememo-python / aidememo-napi<br/>aidememo-nif / aidememo-ffi"]
+  bindings["네이티브 바인딩<br/>aidememo-python / aidememo-napi"]
 
   core["aidememo-core<br/>AideMemo API"]
-  backend["StoreKind 디스패치<br/>SQLite 기본 / redb 선택"]
-  sqlite[("SQLite hot 저장소<br/>entities / facts / relations")]
-  redb[("redb hot 저장소<br/>선택형 Cargo 기능")]
-  cold[("Cold tier<br/>*.cold.sqlite / *.cold.redb")]
-  indexes["검색 사이드카<br/>BM25 + semantic HNSW"]
+  backend["SqliteStore 디스패치<br/>SQLite 3.51 WAL (FTS5 + JSONB)"]
+  sqlite[("SQLite 3.51 WAL hot 저장소<br/>entities / facts / relations / FTS5 / JSONB")]
+  cold[("Cold tier<br/>*.cold.sqlite")]
+  indexes["검색 사이드카<br/>BM25 (FTS5) + semantic HNSW"]
   shadow["선택형 팩트 타입 shadow log<br/>리뷰된 JSONL; 쓰기 변경 없음"]
 
   subgraph optional_models["선택형 로컬 모델 사이드카 - 별도 다운로드"]
@@ -50,7 +49,6 @@ flowchart TB
   bindings --> core
   core --> backend
   backend --> sqlite
-  backend --> redb
   core --> cold
   core --> indexes
   cli -. "AIDEMEMO_FACT_TYPE_SHADOW_LOG" .-> shadow
@@ -60,10 +58,10 @@ flowchart TB
   privacy_model -. "privacy.provider" .-> core
 ```
 
-공개 디스패치 지점은 `aidememo-core`의 `AideMemo`입니다. 저장소 선택은
-`StoreKind` 뒤에 집중되어 있습니다. SQLite / `libsqlite`가 기본 런타임
-백엔드이며, `redb`는 선택형 Cargo 기능으로 빌드하고 설정 또는 CLI에서
-요청할 때만 선택됩니다.
+공개 디스패치 지점은 `aidememo-core`의 `AideMemo`입니다. 저장소는 통합
+`SQLite` 3.51 WAL 엔진(`SqliteStore`, FTS5 + JSONB 지원, 기존 `StoreKind`
+다중 백엔드 분기 제거) 위에서 직접 동작하며 동시 로컬 CLI 및 MCP 쓰기를
+위해 `store.lock_retry_ms` 백오프를 지원합니다.
 
 실선 저장 및 검색 경로는 외부 LLM API 없이 동작합니다. 점선 모델 경로는
 숨은 의존성이 아니라 명시적인 로컬 선택 사항입니다. LFM2.5 Embedding은 기존
@@ -89,13 +87,31 @@ token-binding file이 두 값을 server 경계에서 고정하고 MCP tool dispa
 
 Entity name과 type은 공용 ontology로 유지되므로 이는 적대적인 tenant 격리가
 아니라 협력하는 에이전트를 위한 partition입니다. 배포 패턴과 trust boundary는
-[`공용 메모리 레이어`](SHARED_MEMORY.md)를 참고하세요.
+[`공용 메모리 레이어`](SHARED_MEMORY.md)를, 탭 격리 멀티 패인 및 멀티 호스트
+Rex 클러스터 토폴로지는 [`Rex 메모리 레이어`](REX.md)를 참고하세요.
 
-채택된 server 목표는 독립적인 tenant/project identity, deletion tombstone을
-포함한 순서가 있는 change log, 명시적인 read cache 또는 offline branch로서의
-로컬 저장소를 사용합니다. 이 목표는 현재 `mcp-serve` process에 구현되어 있지
-않습니다. 호스팅 및 온프레미스 배포의 단계별 이식성 계약은
-[`서버 및 SSOT 아키텍처`](SERVER_SSOT.md)를 참고하세요.
+## Rex 4계층 토폴로지 및 클러스터
+
+```mermaid
+flowchart TB
+  rex_primary["Primary Rex 호스트<br/>~/.aidememo/store.sqlite WAL<br/>인증된 mcp-serve :3030"]
+  rex_client["Client Rex 호스트<br/>rex -S 터널 + rex sync<br/>로컬 읽기/쓰기 캐시"]
+  rex_session["Rex 세션<br/>work / Future"]
+  rex_tab["Rex 탭 (window_id)<br/>기본 쓰기: rex-tab:&lt;window_id&gt;<br/>읽기 병합: | 연결 소스"]
+  rex_pane["Rex 패인 ($REX_BLOCK)<br/>SessionStart + MCP + CAS 핸드오프"]
+
+  rex_primary <-->|"aidememo rex join --tunnel / rex sync"| rex_client
+  rex_primary --> rex_session
+  rex_session --> rex_tab
+  rex_tab --> rex_pane
+```
+
+`aidememo rex setup --force`는 별도 지정이 없는 저장소를
+`~/.aidememo/store.sqlite`로 승격하고 `store.lock_retry_ms = 5000`을 설정하며,
+`~/.config/rex/aidememo.lua`와 `SessionStart` 훅을 설치해 각 Rex
+탭(`window_id`)을 `rex-tab:<window_id>`로 격리하고 읽기 시 연결된 네임스페이스를
+`|`로 합칩니다. `rex promote`, `rex join`, `rex link`, `--rex-host auto` 여유
+호스트 핸드오프는 [`Rex 메모리 레이어`](REX.md)를 참고하세요.
 
 ## 검색 흐름
 
@@ -231,13 +247,13 @@ sequenceDiagram
 | 시스템 영역 | 주요 구현 | 공개 문서 |
 |---|---|---|
 | CLI 명령과 파서 | `crates/aidememo-cli/src/cmd/mod.rs`, `crates/aidememo-cli/src/main.rs` | [`CLI 사용법`](CLI.md), [`기능 목록`](FEATURES.md) |
-| MCP 도구와 스키마 | `crates/aidememo-cli/src/cmd/mcp_tools.rs` | [`MCP 설정`](MCP.md), [`에이전트 워크플로`](AGENT_WORKFLOWS.md) |
-| 공용 메모리 identity 경계 | `crates/aidememo-cli/src/cmd/mcp_serve.rs`, `crates/aidememo-core/src/backend.rs` | [`공용 메모리 레이어`](SHARED_MEMORY.md), [`MCP 설정`](MCP.md) |
-| Server / SSOT 기반 | `crates/aidememo-domain`, `aidememo-service`, `aidememo-store-local`, `aidememo-server`, `aidememo-client`, `aidememo-artifacts` 구현, 제한된 typed session/fact/handoff/artifact HTTP, transactional actor mailbox index, 원시 `custom.*` resource, 격리된 exact-read replica, durable local artifact GC, feature-gated S3/R2 direct transfer와 disposable local MinIO conformance 지원, PostgreSQL, managed R2/AWS conformance, multipart transfer, retrieval projection, HTTP MCP gateway routing, offline write는 제안 상태 | [`서버 및 SSOT 아키텍처`](SERVER_SSOT.md) |
-| 코어 API와 검색 | `crates/aidememo-core/src/lib.rs`, `search.rs`, `graph.rs` | [`아키텍처`](ARCHITECTURE.md), [`운영`](OPERATIONS.md) |
-| 저장소 디스패치 | `crates/aidememo-core/src/backend.rs`, `sqlite_store.rs`, `store.rs` | [`운영`](OPERATIONS.md), [`기능 목록`](FEATURES.md) |
+| MCP 도구와 스키마 | `crates/aidememo-cli/src/cmd/mcp/mcp_tools/mod.rs`, `crates/aidememo-cli/src/cmd/mcp/mcp_tools/schemas.json` | [`MCP 설정`](MCP.md), [`에이전트 워크플로`](AGENT_WORKFLOWS.md) |
+| 공용 메모리 identity 경계 | `crates/aidememo-cli/src/cmd/mcp/mcp_serve.rs`, `crates/aidememo-core/src/sqlite_store/mod.rs` | [`공용 메모리 레이어`](SHARED_MEMORY.md), [`MCP 설정`](MCP.md) |
+| Rex 터미널 바인딩 | `crates/aidememo-cli/src/cmd/workflow/rex/mod.rs`, `crates/aidememo-cli/src/cmd/setup/rex_bootstrap.rs`, `plugins/rex/aidememo.lua` | [`Rex 메모리 레이어`](REX.md), [`공용 메모리 레이어`](SHARED_MEMORY.md) |
+| 코어 API와 검색 | `crates/aidememo-core/src/lib.rs`, `crates/aidememo-core/src/search/mod.rs`, `crates/aidememo-core/src/graph.rs` | [`아키텍처`](ARCHITECTURE.md), [`운영`](OPERATIONS.md) |
+| 저장소 디스패치 | `crates/aidememo-core/src/sqlite_store/mod.rs`, `crates/aidememo-core/src/sqlite_store/ops.rs` | [`운영`](OPERATIONS.md), [`기능 목록`](FEATURES.md) |
 | Python 에이전트 SDK | `packages/aidememo-agent-sdk/src/aidememo_agent/sdk.py` | [`Python SDK`](SDK.md), [`에이전트 워크플로`](AGENT_WORKFLOWS.md) |
-| 네이티브 바인딩 | `crates/aidememo-python`, `crates/aidememo-napi`, `crates/aidememo-nif`, `crates/aidememo-ffi` | [`Python SDK`](SDK.md), 패키지 README |
+| 네이티브 바인딩 | `crates/aidememo-python`, `crates/aidememo-napi` | [`Python SDK`](SDK.md), 패키지 README |
 | Privacy filtering 사이드카 | `scripts/privacy_filter_mlx_sidecar.py` | [`운영`](OPERATIONS.md) |
 | 검증과 릴리스 게이트 | `scripts/changelog-release-check.py`, `scripts/registry-readiness-check.py`, `scripts/cargo-package-readiness.sh`, `scripts/docs-feature-gate.py`, `scripts/docs-i18n-status.py`, `scripts/docs-site-e2e.py`, `scripts/*smoke*.sh`, `scripts/ci-local.sh` | [`측정 원장`](MEASUREMENTS.md), [`릴리스 체크리스트`](RELEASE.md) |
 
@@ -264,8 +280,8 @@ sequenceDiagram
   포함하는지 확인합니다.
 - 한국어 번역 범위와 원문 fingerprint가 공개 영어 문서와 일치하고, 의도한
   영어 폴백이 명시적으로 기록되어 있는지 확인합니다.
-- 공개 문구가 SQLite를 기본 백엔드, redb를 선택형 Cargo 기능 백엔드로
-  유지하는지 확인합니다.
+- 공개 문구가 `SQLite` 3.51 WAL을 기본 로컬 백엔드로 유지하고 Rex 통합을
+  [`Rex 메모리 레이어`](REX.md)에서 문서화하는지 확인합니다.
 
 `scripts/docs-site-e2e.py`는 렌더된 사이트 게이트입니다. Docusaurus를
 빌드하고 영어와 한국어 sitemap, sidebar, homepage card, 페이지 H1,

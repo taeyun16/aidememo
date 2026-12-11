@@ -45,42 +45,22 @@ aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
 있습니다. pi는 MCP를 받지 않으므로 의도적으로 스킬 전용입니다. 전체 표는
 [`코딩 에이전트 설치`](CODING_AGENTS.md)를 참고하세요.
 
-### 인증된 원격 handoff profile
+### 무설정 Rex 및 사용자 범위 MCP
 
-Handoff 상태를 하나의 원격 SSOT project에 둘 때 격리된 Codex 계정을 각각
-설치합니다.
+[Rex 터미널 멀티플렉서](REX.md) 안에서는 `aidememo rex setup --force`를 한 번
+실행해 모든 탭에 사용자 범위 MCP 서버를 등록하고(Claude Code는
+`claude mcp add -s user`, 그 외 Codex, Cursor, OpenCode, Antigravity, Hermes
+지원), `~/.agents/skills/aidememo`와 `SessionStart` 훅을 설치하며, 기본
+저장소를 `store.lock_retry_ms = 5000`이 적용된 `~/.aidememo/store.sqlite`로
+승격할 수 있습니다.
 
-```bash
-aidememo auth login https://memory.example.com \
-  --profile codex-p1 --project-id aidememo --token-file /secure/p1.token
-aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
-  --target codex --codex-home /profiles/codex-p1 \
-  --source-id project:aidememo --remote-profile codex-p1
-
-aidememo auth login https://memory.example.com \
-  --profile codex-p2 --project-id aidememo --token-file /secure/p2.token
-aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
-  --target codex --codex-home /profiles/codex-p2 \
-  --source-id project:aidememo --remote-profile codex-p2
-```
-
-Installer는 서버에 인증하고 저장된 bearer binding에서 `AIDEMEMO_ACTOR_ID`를
-파생한 뒤 해당 계정 config에 `mcp --remote-profile NAME`을 고정합니다. 호출자가
-actor를 덮어쓰는 설정을 거부하고 하나의 원격 credential profile을 여러 Codex
-home에 복사하지도 않습니다. 계정마다 한 번씩 실행한 뒤 agent를 재시작해 MCP
-설정을 다시 읽게 합니다.
-
-이 connected hybrid mode에서 `aidememo_handoff`는 embedded store에서 preview하고
-`dispatch=true`일 때 원격 SSOT로 보냅니다. `aidememo_handoff_inbox`의 list,
-outbox, show/status, accept, return은 인증 서버로 라우팅됩니다. 다른 memory tool은
-고정된 local store를 계속 사용하고, 수신자 result fact는 return 시 canonical
-evidence로 upload됩니다. 설치, MCP 시작, 원격 handoff 호출 시 서버가 연결돼 있어야
-합니다. Offline canonical exact-read cache가 필요하면 MCP process 밖에서
-`aidememo replica pull --remote-profile NAME`을 실행합니다. 생성되는
-cache는 원자적 snapshot으로 bootstrap한 뒤 revision-pinned change를 적용합니다.
-`<store>.replica.sqlite`는 고정된 embedded search store와 별도이며 MCP 시작 시
-암묵적으로 갱신되지 않습니다. HTTP `mcp-serve`, retrieval-index replica,
-offline write는 아직 이 profile 경로에 포함되지 않습니다.
+`aidememo mcp`가 명시적인 `AIDEMEMO_SOURCE_ID`나 도구 `source_id` 없이 Rex
+패인(`REX_BLOCK`) 안에서 실행되면, 쓰기는 자동으로 `rex-tab:<window_id>`에
+고정하고 읽기는 연결된 탭/세션 네임스페이스를 `|`로 합쳐 조회하며, 세션이
+바인딩된 경우 `aidememo_fact_add` / `aidememo_fact_add_many`에 `session_id`를
+자동 연결합니다. `rex.role = "client"` 상태에서 Primary에 연결할 수 있으면
+stdio `tools/call` 요청(로컬 `topology` 및 `hosts` 조회 제외)은 Primary HTTP
+MCP 엔드포인트로 자동 전달됩니다.
 
 ## HTTP MCP 서버
 
@@ -96,8 +76,8 @@ MCP 클라이언트가 다음 주소를 사용하도록 설정합니다.
 http://127.0.0.1:3000/mcp
 ```
 
-HTTP 모드는 웜 모델 재사용과 공유 쓰기에 유용합니다. 한 번에 하나의 writer
-프로세스만 데이터베이스 잠금을 가질 수 있는 redb 저장소에는 특히 권장합니다.
+HTTP 모드는 웜 모델 재사용, Primary/Client Rex 클러스터, 공용 SQLite 3.51 WAL
+저장소에 대한 지속적인 동시 쓰기에 유용합니다.
 
 네트워크에 노출한 공유 저장소에서는 모든 클라이언트에 같은 범위 없는 토큰을
 주기보다 bearer token마다 하나의 source와 writer identity를 고정하세요.
@@ -154,8 +134,8 @@ backend port에 대한 직접 접근을 제한하세요.
 | `aidememo_search` | 정확한 대상을 빠르게 검색할 때 |
 | `aidememo_aggregate` | 정확한 개수, 합계, 날짜 집합, 타임라인이 필요할 때 |
 | `aidememo_session_canvas` | 긴 추적 워크플로를 다시 시작할 때 |
-| `aidememo_handoff` | 다른 에이전트, 프로필, 계정으로 세션을 미리 보거나 dispatch할 때 |
-| `aidememo_handoff_inbox` | 수신자가 list/accept/return하고 발신자가 outbox/status로 결과를 확인할 때 |
+| `aidememo_handoff` | 다른 에이전트, 프로필, 계정, 또는 Rex 패인/호스트로 세션을 미리 보거나 dispatch할 때 |
+| `aidememo_handoff_inbox` | 수신자 list/accept/return, 발신자 outbox/status, 또는 Rex `topology` / `hosts` 조회 |
 | `aidememo_profile_export` | 간결한 읽기 전용 프로젝트 프로필이 필요할 때 |
 | `aidememo_fact_add` | 새 팩트 하나를 배웠을 때 |
 | `aidememo_fact_add_many` | 여러 팩트를 배워 배치로 기록해야 할 때 |
@@ -203,7 +183,9 @@ aidememo_fact_add
 사용자 중심 왕복 흐름은 [`추적 작업 핸드오프`](HANDOFF.md)에서 시작하세요.
 아래 호출은 저수준 MCP envelope를 설명합니다.
 
-다른 계정이 이어받기 전에 `aidememo_handoff`를 호출합니다.
+다른 계정이 이어받기 전에 `aidememo_handoff`를 호출합니다(선택형 Rex 라우팅
+필드 `rex_host`, `rex_session`, `rex_tab`, `rex_block`, `rex_wake`,
+`rex_spawn`, `workspace`, `with_patch` 지원).
 
 ```json
 {
@@ -215,13 +197,19 @@ aidememo_fact_add
   "focus": "패치를 검토하고 집중 회귀 테스트 실행",
   "done_when": "집중 테스트 통과와 리뷰 결과 기록",
   "source_id": "team-a",
+  "rex_host": "auto",
+  "rex_session": "Future",
+  "rex_spawn": "window",
+  "with_patch": true,
   "dispatch": true
 }
 ```
 
-dispatch가 없으면 읽기 전용 preview입니다. dispatch한 수신자는
-`aidememo_handoff_inbox`의 `list`, `accept`, `return`, `outbox`, `status`
-action을 사용합니다. 설치형 worker는 고유 `claim_id`도 전달하며 이미 accepted된
+dispatch가 없으면 읽기 전용 preview입니다. dispatch 전에 Rex 세션, 탭, 호스트
+여유 용량(`probe: true` 기본값)을 확인하려면 `aidememo_handoff_inbox`에서
+`action: "topology"` 또는 `action: "hosts"`를 호출합니다. 할당 생명주기
+호출에서는 `list`, `accept`, `return`, `outbox`, `status` action을 사용합니다.
+설치형 worker는 고유 `claim_id`도 전달하며 이미 accepted된
 활성 assignment는 동일 claim만 재시도할 수 있습니다. fact가 연결된 실패
 assignment는 새 claim으로 재시도하며 `attempt_count`를 증가시킵니다. `return`은
 결과 fact id와 outcome을 연결합니다. 실패는

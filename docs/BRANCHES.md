@@ -112,11 +112,10 @@ main.branch_merge("./shared", branch="candidate-b")
 
 `aidememo-python` exposes `branch_push(branch, destination, base=None)` and
 `branch_merge(source, branch=None)`. `aidememo-napi` exposes `branchPush` and
-`branchMerge` with JSON-string reports. `aidememo_nif` exposes
-`AideMemoNif.branch_push/4` and `AideMemoNif.branch_merge/3` with decoded map
-reports. Local paths use the already-open native store handle, which avoids
-reopening the same file from SDK/plugin code. S3 branch URIs should go through
-the CLI, because S3 support is controlled by the CLI's `--features s3` build.
+`branchMerge` with JSON-string reports. Local paths use the already-open native
+store handle, which avoids reopening the same file from SDK/plugin code. S3
+branch URIs should go through the CLI, because S3 support is controlled by the
+CLI's `--features s3` build.
 
 ## Storage Layout
 

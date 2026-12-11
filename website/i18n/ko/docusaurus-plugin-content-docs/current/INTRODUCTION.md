@@ -1,13 +1,13 @@
 ---
 title: AideMemo란?
-description: AideMemo의 역할과 사용 시점을 설명하는 사용자 중심 개요입니다.
+description: Rex와 코딩 에이전트를 위한 로컬 우선 메모리 레이어인 AideMemo의 개요와 사용 시점입니다.
 ---
 
 # AideMemo란?
 
-AideMemo는 코딩 에이전트와 개발자 도구를 위한 로컬 메모리 계층입니다.
-팩트, 결정, 교훈, 오류를 하나의 로컬 데이터베이스에 저장하고 CLI, MCP 도구,
-에이전트 SDK, 네이티브 바인딩을 통해 제공합니다.
+AideMemo는 [Rex](REX.md)와 코딩 에이전트를 위한 로컬 우선 메모리 계층입니다.
+팩트, 결정, 교훈, 오류를 하나의 내장 SQLite 3.51 WAL 데이터베이스에 저장하고 CLI,
+MCP 도구, 에이전트 SDK, 네이티브 바인딩을 통해 제공합니다.
 
 기본 메모리 경로는 캡처, 타입이 지정된 쓰기, BM25 우선 검색, MCP 또는
 에이전트 SDK 읽기를 포함합니다. 이 경로는 외부 LLM 호출 없이 로컬에서
@@ -21,7 +21,9 @@ AideMemo를 사용합니다.
 추적 작업을 `focus`, `done_when`, 같은 세션에 연결되는 결과와 함께 지정한
 작업자에게 명시적으로 넘깁니다.
 
-시스템 구성은 [`아키텍처`](ARCHITECTURE.md), 여러 에이전트가 하나의 지속성
+시스템 구성은 [`아키텍처`](ARCHITECTURE.md), Rex 터미널 멀티플렉서에서
+탭 격리 메모리와 단일 명령 부트스트랩을 사용하는 방법은
+[`Rex 메모리 레이어`](REX.md), 여러 에이전트가 하나의 지속성
 있는 저장소를 운영하는 방법은 [`공용 메모리 레이어`](SHARED_MEMORY.md)를
 참고하세요. 작업 소유권을 넘기는 방법은
 [`추적 작업 핸드오프`](HANDOFF.md), 검증 결과는
@@ -36,6 +38,7 @@ AideMemo를 사용합니다.
 | 이전 컨텍스트 검색 | `aidememo search`, `aidememo query` |
 | 간단한 티켓에서 작업 시작 | `aidememo workflow start` |
 | 여러 에이전트가 메모리 공유 | 안정적인 `source_id` / `actor_id` identity와 `aidememo mcp-serve` |
+| Rex 탭별 격리 및 세션 간 연결 | `aidememo rex setup --force`와 [`Rex 메모리 레이어`](REX.md) |
 | 추적 중인 작업을 다른 코딩 에이전트 계정으로 이동 | `aidememo handoff send ALIAS` |
 | 에이전트에 도구 제공 | `aidememo mcp` 또는 HTTP MCP |
 | 코드에서 메모리 사용 | `aidememo-agent-sdk` |
