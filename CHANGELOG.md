@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-11
+
+### Changed
+
+- **Single bundled `aidememo-napi` npm package** — bundled all five prebuilt native `.node` binaries (`darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`, `win32-x64-msvc`) directly into `aidememo-napi`, removing separate `aidememo-napi-*` optional packages so a single OIDC trusted publisher governs npm releases.
+- **Hardened multi-registry OIDC release workflows** — aligned `crates.io` and `npm` publishing on `main` `push` and `workflow_dispatch` triggers with pre-publish npm OIDC verification, and pinned `aidememo-python` Linux wheel builds to `ubuntu-24.04` (`manylinux`).
+
 ## [0.2.1] - 2026-12-11
 
 ### Added

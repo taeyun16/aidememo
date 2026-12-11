@@ -17,4 +17,4 @@ __all__ = [
     "WorkerLaneResult",
     "run_external_assignment",
 ]
-__version__ = "0.2.1"
+__version__ = "0.2.2"

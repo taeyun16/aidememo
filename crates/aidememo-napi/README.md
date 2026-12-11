@@ -25,18 +25,17 @@ boundary. This keeps the native ABI small while preserving the full Rust schema.
 npm install aidememo-napi
 ```
 
-The root package automatically selects the matching optional native package:
+The package ships prebuilt native binaries for all five supported targets inside `aidememo-napi`:
 
-| Platform | Architecture | Native package |
+| Platform | Architecture | Bundled binary |
 |---|---|---|
-| macOS | Apple Silicon (`arm64`) | `aidememo-napi-darwin-arm64` |
-| macOS | Intel (`x64`) | `aidememo-napi-darwin-x64` |
-| Linux glibc | `arm64` | `aidememo-napi-linux-arm64-gnu` |
-| Linux glibc | `x64` | `aidememo-napi-linux-x64-gnu` |
-| Windows | `x64` MSVC | `aidememo-napi-win32-x64-msvc` |
+| macOS | Apple Silicon (`arm64`) | `aidememo-napi.darwin-arm64.node` |
+| macOS | Intel (`x64`) | `aidememo-napi.darwin-x64.node` |
+| Linux glibc | `arm64` | `aidememo-napi.linux-arm64-gnu.node` |
+| Linux glibc | `x64` | `aidememo-napi.linux-x64-gnu.node` |
+| Windows | `x64` MSVC | `aidememo-napi.win32-x64-msvc.node` |
 
-Install `aidememo-napi`, not a platform package directly. Alpine Linux/musl and
-Windows arm64 are not included in the current prebuilt matrix.
+Alpine Linux/musl and Windows arm64 are not included in the current prebuilt matrix.
 
 ## Quick start
 
