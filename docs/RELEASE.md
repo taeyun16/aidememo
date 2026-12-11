@@ -54,23 +54,19 @@ PyPI trusted publishers:
 All three projects have public v0.1.0 packages. The status column records the
 trusted-publisher workflow configuration separately from package publication.
 
-npm trusted publishers:
+npm trusted publisher:
 
-Register each npm package with GitHub owner/repo `taeyun16/aidememo`, workflow
+Register `aidememo-napi` with GitHub owner/repo `taeyun16/aidememo`, workflow
 `aidememo-napi-publish.yml`, and environment `npm-publish`:
 
 1. `aidememo-napi`
-2. `aidememo-napi-darwin-arm64`
-3. `aidememo-napi-darwin-x64`
-4. `aidememo-napi-linux-arm64-gnu`
-5. `aidememo-napi-linux-x64-gnu`
-6. `aidememo-napi-win32-x64-msvc`
 
-All six npm packages now have GitHub Actions trusted publishers. The workflow
-builds the five platform packages on native GitHub-hosted runners and publishes
-the root wrapper only after every platform job succeeds. It authenticates only
-through OIDC; do not add an `NPM_TOKEN` or reintroduce a token bootstrap path.
-Public-repository releases also receive npm provenance from trusted publishing.
+`.github/workflows/aidememo-napi-publish.yml` builds all five native platform
+binaries (`darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`, and
+`win32-x64-msvc`) on read-only GitHub-hosted runners and bundles them into the
+single `aidememo-napi` OIDC publish job. It authenticates only through OIDC; do
+not add an `NPM_TOKEN` or reintroduce a token bootstrap path. Public-repository
+releases also receive npm provenance from trusted publishing.
 
 Rust crates publish through `.github/workflows/crates-publish.yml` with the
 `crates-publish` environment and crates.io OIDC trusted publishers. The first
@@ -283,15 +279,12 @@ python -m pip install -e plugins/hermes
 
 ## 6. Node package
 
-Publish the platform packages before the root wrapper:
-
-1. `aidememo-napi-*` platform packages
-2. `aidememo-napi`
-
-Set the manual workflow inputs to the exact version and `dry_run=false`. The
-workflow authenticates through the six npm trusted-publisher registrations and
-is safe to rerun after a partial failure because it skips package versions
-already visible on npm.
+`aidememo-napi` publishes as a single npm package bundling all five prebuilt
+`.node` binaries (`darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`,
+`linux-x64-gnu`, and `win32-x64-msvc`) from native build jobs. Set the manual
+workflow inputs to the exact version and `dry_run=false`. The workflow
+authenticates through the `aidememo-napi` npm trusted-publisher registration and
+skips versions already visible on npm.
 
 Use each trusted-publisher workflow with the exact version input. The default
 workflow mode is dry-run:

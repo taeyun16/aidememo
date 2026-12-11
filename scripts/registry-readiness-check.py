@@ -147,56 +147,23 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     missing_root_keywords = sorted(required_root_keywords - root_keywords)
     if missing_root_keywords:
         fail(failures, label, f"root package keywords missing {missing_root_keywords}")
-    if "README.md" not in root_pkg.get("files", []):
-        fail(failures, label, "root package files must include README.md")
+    required_files = {"README.md", "index.js", "index.d.ts", "aidememo-napi.*.node"}
+    missing_files = sorted(required_files - set(root_pkg.get("files", [])))
+    if missing_files:
+        fail(failures, label, f"root package files missing {missing_files}")
+    if "optionalDependencies" in root_pkg:
+        fail(failures, label, "bundled aidememo-napi package must not declare optionalDependencies")
 
-    optional = root_pkg.get("optionalDependencies", {})
     platform_dir = ROOT / "crates" / "aidememo-napi" / "npm"
-    platform_packages = []
-    for path in sorted(platform_dir.glob("*/package.json")):
-        data = json.loads(read(path))
-        platform_packages.append(data["name"])
-        if optional.get(data["name"]) != workspace_version:
-            fail(
-                failures,
-                label,
-                f"root optionalDependency for {data['name']} != {workspace_version}",
-            )
-        if data["version"] != workspace_version:
-            fail(failures, label, f"{path} version={data['version']!r}")
-        if data.get("publishConfig", {}).get("access") != "public":
-            fail(failures, label, f"{path} publishConfig.access must be public")
-        if data.get("homepage") != "https://aidememo.taeyun.me":
-            fail(failures, label, f"{path} homepage must use the documentation site")
-        if not data.get("description", "").startswith("Prebuilt AideMemo native binding"):
-            fail(failures, label, f"{path} description must identify the prebuilt binding")
-        if data.get("engines", {}).get("node") != ">= 16":
-            fail(failures, label, f"{path} must document the supported Node.js version")
-        if "README.md" not in data.get("files", []):
-            fail(failures, label, f"{path} files must include README.md")
-        platform_readme = path.with_name("README.md")
-        if not platform_readme.exists():
-            fail(failures, label, f"{platform_readme} is missing")
-        platform_keywords = set(data.get("keywords", []))
-        missing_platform_keywords = sorted(
-            {"aidememo", "aidememo-napi", "agent-memory", "nodejs", "napi"}
-            - platform_keywords
-        )
-        if missing_platform_keywords:
-            fail(
-                failures,
-                label,
-                f"{path} keywords missing {missing_platform_keywords}",
-            )
+    if platform_dir.exists():
+        fail(failures, label, f"legacy platform package directory should be removed: {platform_dir}")
 
-    expected_packages = ["aidememo-napi", *platform_packages]
-    for package in expected_packages:
-        require_regex(
-            failures,
-            release_doc,
-            rf"(?:^|\n)(?:\d+\. |)\`{re.escape(package)}\`",
-            f"npm docs package {package}",
-        )
+    require_regex(
+        failures,
+        release_doc,
+        r"(?:^|\n)(?:\d+\. |)\`aidememo-napi\`",
+        "npm docs package aidememo-napi",
+    )
 
     workflow = ROOT / ".github" / "workflows" / "aidememo-napi-publish.yml"
     text = read(workflow)
@@ -216,26 +183,20 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     require_contains(failures, text, "id-token: write", f"{label} OIDC permission")
     require_contains(failures, text, f"environment: {NPM_ENV}", f"{label} environment")
     require_contains(failures, text, 'registry-url: "https://registry.npmjs.org"', f"{label} registry")
-    require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_SCOPE: platform", f"{label} platform scope")
-    require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_SCOPE: root", f"{label} root scope")
+    require_contains(failures, text, 'AIDEMEMO_NAPI_SKIP_BUILD: "1"', f"{label} skip build flag")
+    require_contains(failures, text, 'AIDEMEMO_NAPI_REQUIRE_ALL_TARGETS: "1"', f"{label} bundled targets flag")
     require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_MODE:", f"{label} publish mode")
     require_contains(failures, text, "npm@11.15.0", f"{label} trusted-publishing npm pin")
-    require_contains(
-        failures,
-        text,
-        "AIDEMEMO_NAPI_EXPECT_PLATFORM_PACKAGE: ${{ matrix.package }}",
-        f"{label} platform identity guard",
-    )
     matrix = {
-        "ubuntu-24.04": "aidememo-napi-linux-x64-gnu",
-        "ubuntu-24.04-arm": "aidememo-napi-linux-arm64-gnu",
-        "macos-15-intel": "aidememo-napi-darwin-x64",
-        "macos-15": "aidememo-napi-darwin-arm64",
-        "windows-2025": "aidememo-napi-win32-x64-msvc",
+        "ubuntu-24.04": "aidememo-napi.linux-x64-gnu.node",
+        "ubuntu-24.04-arm": "aidememo-napi.linux-arm64-gnu.node",
+        "macos-15-intel": "aidememo-napi.darwin-x64.node",
+        "macos-15": "aidememo-napi.darwin-arm64.node",
+        "windows-2025": "aidememo-napi.win32-x64-msvc.node",
     }
-    for runner, package in matrix.items():
+    for runner, binary in matrix.items():
         require_contains(failures, text, f"runner: {runner}", f"{label} matrix runner {runner}")
-        require_contains(failures, text, f"package: {package}", f"{label} matrix package {package}")
+        require_contains(failures, text, f"binary: {binary}", f"{label} matrix binary {binary}")
     publish_script = read(ROOT / "scripts" / "aidememo-napi-publish.sh")
     for forbidden in (
         "_authToken",
@@ -251,7 +212,7 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
             fail(failures, label, f"publish script must not contain npm bootstrap token path {forbidden!r}")
 
     if len(failures) == start_failures:
-        ok(rows, f"{label} ({len(expected_packages)} packages)")
+        ok(rows, f"{label} (1 bundled package)")
 
 
 def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], release_doc: str) -> None:
@@ -648,7 +609,7 @@ def main() -> int:
         return 1
     print(
         "OK: registry readiness check passed "
-        f"(version={workspace_version}, pypi=3, npm=6, cargo-package-ci, "
+        f"(version={workspace_version}, pypi=3, npm=1, cargo-package-ci, "
         "public-registry-smoke, release-preflight-workflow, public-onboarding-gates, "
         "docs/workflows aligned)"
     )

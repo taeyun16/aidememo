@@ -124,32 +124,31 @@ jobs:
           echo "Timed out waiting for GitHub Release ${TAG}" >&2
           exit 1
 
-  platform:
-    name: platform ${{ matrix.package }}
+  build:
+    name: build ${{ matrix.target }}
     needs: prepare
     if: needs.prepare.outputs.should_run == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
-    environment: npm-publish
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      AIDEMEMO_NAPI_EXPECT_VERSION: ${{ needs.prepare.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
-            package: aidememo-napi-linux-x64-gnu
+            target: linux-x64-gnu
+            binary: aidememo-napi.linux-x64-gnu.node
           - runner: ubuntu-24.04-arm
-            package: aidememo-napi-linux-arm64-gnu
+            target: linux-arm64-gnu
+            binary: aidememo-napi.linux-arm64-gnu.node
           - runner: macos-15-intel
-            package: aidememo-napi-darwin-x64
+            target: darwin-x64
+            binary: aidememo-napi.darwin-x64.node
           - runner: macos-15
-            package: aidememo-napi-darwin-arm64
+            target: darwin-arm64
+            binary: aidememo-napi.darwin-arm64.node
           - runner: windows-2025
-            package: aidememo-napi-win32-x64-msvc
+            target: win32-x64-msvc
+            binary: aidememo-napi.win32-x64-msvc.node
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -158,74 +157,6 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: pin npm trusted-publishing client
-        run: npm install --global npm@11.15.0
-
-      - name: verify npm OIDC trusted publisher
-        if: needs.prepare.outputs.mode == 'publish'
-        shell: bash
-        env:
-          TARGET_PACKAGE: ${{ matrix.package }}
-        run: |
-          set -euo pipefail
-          node <<'NODE'
-          (async () => {
-            const pkg = process.env.TARGET_PACKAGE;
-            const reqUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-            const reqTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-            if (!reqUrl || !reqTok) {
-              console.error("Missing GitHub OIDC request environment variables");
-              process.exit(1);
-            }
-            const oidcUrl = new URL(reqUrl);
-            oidcUrl.searchParams.set("audience", "npm:registry.npmjs.org");
-            const ghRes = await fetch(oidcUrl, {
-              headers: {
-                Accept: "application/json",
-                Authorization: `Bearer ${reqTok}`,
-              },
-            });
-            if (!ghRes.ok) {
-              console.error(`GitHub OIDC fetch failed: HTTP ${ghRes.status}`);
-              process.exit(1);
-            }
-            const { value: idToken } = await ghRes.json();
-            const claims = JSON.parse(
-              Buffer.from(idToken.split(".")[1], "base64url").toString("utf8")
-            );
-            console.log(
-              "GitHub OIDC claims:",
-              JSON.stringify({
-                repository: claims.repository,
-                job_workflow_ref: claims.job_workflow_ref,
-                environment: claims.environment || null,
-                event_name: claims.event_name,
-                ref: claims.ref,
-              })
-            );
-            const exchUrl = `https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${encodeURIComponent(pkg)}`;
-            const npmRes = await fetch(exchUrl, {
-              method: "POST",
-              headers: {
-                Accept: "application/json",
-                Authorization: `Bearer ${idToken}`,
-              },
-            });
-            if (!npmRes.ok) {
-              const body = await npmRes.text();
-              console.error(
-                `npm OIDC exchange rejected for ${pkg}: HTTP ${npmRes.status} ${body}`
-              );
-              process.exit(1);
-            }
-            console.log(`npm OIDC trusted publisher verified for ${pkg} (HTTP ${npmRes.status})`);
-          })().catch((err) => {
-            console.error(err);
-            process.exit(1);
-          });
-          NODE
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
@@ -233,22 +164,45 @@ jobs:
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2 2026-03-12
         with:
-          shared-key: aidememo-napi-publish-${{ matrix.package }}-v1
+          shared-key: aidememo-napi-build-${{ matrix.target }}-v1
 
-      - name: publish current platform package
+      - name: build and test native addon
         shell: bash
         env:
-          AIDEMEMO_NAPI_PUBLISH_MODE: ${{ needs.prepare.outputs.mode }}
-          AIDEMEMO_NAPI_PUBLISH_SCOPE: platform
-          AIDEMEMO_NAPI_EXPECT_PLATFORM_PACKAGE: ${{ matrix.package }}
-        run: scripts/aidememo-napi-publish.sh
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+          EXPECTED_BINARY: ${{ matrix.binary }}
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          scripts/aidememo-napi-version.sh
+          cd crates/aidememo-napi
+          test "$(node -p "require('./package.json').version")" = "$EXPECTED_VERSION"
+          npm install --no-audit --fund=false
+          rm -f aidememo-napi.*.node
+          npm run build
+          npm test
+          test -f "$EXPECTED_BINARY"
+          cd ../..
+          rm -rf dist-napi
+          mkdir -p dist-napi
+          cp "crates/aidememo-napi/${EXPECTED_BINARY}" "dist-napi/${EXPECTED_BINARY}"
+          if [[ "$MATRIX_TARGET" == "linux-x64-gnu" ]]; then
+            cp crates/aidememo-napi/index.js dist-napi/index.js
+            cp crates/aidememo-napi/index.d.ts dist-napi/index.d.ts
+          fi
 
-  root:
-    name: root wrapper
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aidememo-napi-${{ matrix.target }}
+          path: dist-napi/*
+          if-no-files-found: error
+
+  publish:
+    name: publish aidememo-napi
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     environment: npm-publish
-    needs: [prepare, platform]
+    needs: [prepare, build]
     if: needs.prepare.outputs.should_run == 'true'
     permissions:
       contents: read
@@ -332,13 +286,16 @@ jobs:
           });
           NODE
 
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: 1.100.0
+          pattern: aidememo-napi-*
+          merge-multiple: true
+          path: crates/aidememo-napi
 
-      - name: publish root wrapper package
+      - name: publish bundled aidememo-napi package
         shell: bash
         env:
           AIDEMEMO_NAPI_PUBLISH_MODE: ${{ needs.prepare.outputs.mode }}
-          AIDEMEMO_NAPI_PUBLISH_SCOPE: root
+          AIDEMEMO_NAPI_SKIP_BUILD: "1"
+          AIDEMEMO_NAPI_REQUIRE_ALL_TARGETS: "1"
         run: scripts/aidememo-napi-publish.sh

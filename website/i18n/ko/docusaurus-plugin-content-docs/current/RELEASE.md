@@ -52,21 +52,17 @@ PyPI trusted publisher:
 
 npm trusted publisher:
 
-각 npm 패키지를 GitHub owner/repo `taeyun16/aidememo`, workflow
+`aidememo-napi` 패키지를 GitHub owner/repo `taeyun16/aidememo`, workflow
 `aidememo-napi-publish.yml`, environment `npm-publish`로 등록합니다.
 
 1. `aidememo-napi`
-2. `aidememo-napi-darwin-arm64`
-3. `aidememo-napi-darwin-x64`
-4. `aidememo-napi-linux-arm64-gnu`
-5. `aidememo-napi-linux-x64-gnu`
-6. `aidememo-napi-win32-x64-msvc`
 
-npm 패키지 6개에는 모두 GitHub Actions trusted publisher가 등록되어 있습니다.
-Workflow는 GitHub-hosted native runner에서 platform 패키지 5개를 빌드하고 모든
-platform job 성공 후 root wrapper를 배포합니다. 인증에는 OIDC만 사용합니다.
-`NPM_TOKEN`을 추가하거나 token bootstrap 경로를 다시 도입하지 않습니다. 공개
-repository 릴리스에는 trusted publishing 기반 npm provenance도 생성됩니다.
+`.github/workflows/aidememo-napi-publish.yml`은 read-only GitHub-hosted
+native runner에서 5개 플랫폼 바이너리(`darwin-arm64`, `darwin-x64`,
+`linux-arm64-gnu`, `linux-x64-gnu`, `win32-x64-msvc`)를 빌드한 뒤 단일
+`aidememo-napi` OIDC publish job에서 한 번에 묶어 배포합니다. 인증에는 OIDC만
+사용하며 `NPM_TOKEN`을 추가하거나 token bootstrap 경로를 다시 도입하지 않습니다.
+공개 repository 릴리스에는 trusted publishing 기반 npm provenance도 생성됩니다.
 
 Rust 크레이트는 `.github/workflows/crates-publish.yml`과 `crates-publish`
 environment, crates.io OIDC trusted publisher를 통해 배포합니다. 최초 릴리스만
@@ -277,14 +273,11 @@ python -m pip install -e plugins/hermes
 
 ## 6. Node 패키지
 
-Root wrapper보다 platform 패키지를 먼저 배포합니다.
-
-1. `aidememo-napi-*` platform 패키지
-2. `aidememo-napi`
-
-수동 workflow에 정확한 버전과 `dry_run=false`를 입력합니다. npm trusted
-publisher 등록 6개를 통해 인증하며, 일부 배포 후 재실행해도 npm에 이미 보이는
-package version은 건너뜁니다.
+`aidememo-napi`는 5개 플랫폼의 사전 빌드된 `.node` 바이너리(`darwin-arm64`,
+`darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`, `win32-x64-msvc`)를 모두
+포함한 단일 npm 패키지로 배포됩니다. 수동 workflow에 정확한 버전과
+`dry_run=false`를 입력하면 `aidememo-napi` trusted publisher 등록을 통해
+인증하며, npm에 이미 보이는 버전은 건너뜁니다.
 
 정확한 버전 input으로 각 trusted-publisher workflow를 사용합니다. 기본
 workflow mode는 dry-run입니다.

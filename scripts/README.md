@@ -45,10 +45,10 @@ adding scratch note files.
 | `hermes-aidememo-publish-dry-run.sh` | Build `hermes-aidememo` wheel + sdist publish payloads, validate metadata, dependency declarations, bundled `plugin.yaml`, and bundled skill files without uploading to PyPI, and write a timed summary. |
 | `python-package-publish-dry-run.sh` / `python_package_publish_check.py` | Shared pure-Python publish dry-run engine and payload validator used by `aidememo-agent-sdk` and `hermes-aidememo`. |
 | `.github/workflows/aidememo-python-publish.yml`, `.github/workflows/aidememo-agent-sdk-publish.yml`, `.github/workflows/hermes-aidememo-publish.yml` | Trusted-publisher release paths: build/validate distributions first, then publish through PyPA's OIDC action only when `dry_run=false`. |
-| `aidememo-napi-version.sh` | Verify or update every `aidememo-napi` npm package version: root package, platform packages, and root `optionalDependencies`. |
-| `aidememo-napi-pack-smoke.sh` | Build, test, pack root `aidememo-napi`, pack the current platform package, then install both tarballs, verify `require("aidememo-napi")` resolves through the platform optional dependency, and write a timed summary. |
-| `aidememo-napi-publish.sh` | Shared npm publish engine for root/platform `aidememo-napi` packages with a timed summary. Defaults to dry-run; set `AIDEMEMO_NAPI_PUBLISH_MODE=publish` only from the trusted-publisher workflow. |
-| `aidememo-napi-publish-dry-run.sh` | Build, test, and `npm publish --dry-run --access public` root + current platform packages, verifying root excludes `.node` and the platform payload includes exactly one `.node`; uses the shared publish summary. |
+| `aidememo-napi-version.sh` | Verify or update the single bundled `aidememo-napi` npm package version and payload manifest contract. |
+| `aidememo-napi-pack-smoke.sh` | Build, test, and pack `aidememo-napi` including its `.node` binary, then install the tarball offline, verify `require("aidememo-napi")` works, and write a timed summary. |
+| `aidememo-napi-publish.sh` | Single-package npm publish engine for bundled `aidememo-napi` with a timed summary. Defaults to dry-run; set `AIDEMEMO_NAPI_PUBLISH_MODE=publish` only from the trusted-publisher workflow. |
+| `aidememo-napi-publish-dry-run.sh` | Wrapper running `npm publish --dry-run --access public` on bundled `aidememo-napi`; verifies JS, types, README, and `.node` payloads. |
 
 ## Install And Hermes
 
