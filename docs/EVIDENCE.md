@@ -54,6 +54,8 @@ rows within their stated benchmark, not as one aggregate score.
   lead with a state-of-the-art claim.
 - Registry publication status is tracked separately in the
   [Release Checklist](RELEASE.md).
+- Head-to-head comparisons with Mem0, Letta, Graphiti/Zep, OMEGA, and beads live
+  in [`COMPARE.md`](https://github.com/taeyun16/aidememo/blob/main/COMPARE.md).
 
 For the system boundary behind these paths, continue with
 [Architecture](ARCHITECTURE.md).

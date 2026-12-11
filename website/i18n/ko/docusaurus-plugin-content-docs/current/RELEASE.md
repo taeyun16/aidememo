@@ -160,11 +160,38 @@ CI의 `cargo-package-readiness` job도 같은 게이트를 실행합니다. 이 
 crates.io에 존재할 때까지 의존 Rust 크레이트를 문서화된 배포 순서 skip으로
 유지합니다.
 
-## 3. 릴리스 tag 계약
+## 3. 릴리스 컷, 태그, 자산 자동화
+
+모든 lockstep 매니페스트(`Cargo.toml`, 내부 `aidememo-core` 의존성 버전,
+`Cargo.lock`, Python, npm, `aidememo-agent-sdk`, `hermes-aidememo`)를 한 번에
+올리고 `CHANGELOG.md`의 `Unreleased` 항목을 날짜가 있는 버전 section으로
+분리하려면 다음을 실행합니다:
+
+```bash
+python3 scripts/cut-release.py minor   # 또는 patch | major | X.Y.Z
+# 또는 mise 사용: mise run release-cut minor
+```
+
+`.github/workflows/release-cut.yml` 워크플로를 수동 실행(`minor`, `patch`,
+`major`, 또는 `custom` + `version`, 선택형 `dry_run=true`)하면 `release/v<version>`
+브랜치를 푸시하고 `main` 대상 릴리스 PR을 준비할 수도 있습니다.
+
+릴리스 PR이 원격 CI를 통과해 `main`에 병합되면
+`.github/workflows/auto-release.yml`이 `v<version>` 태그 존재 여부를 검사합니다:
+
+1. `v<version>` 태그가 없으면 lockstep 버전과
+   `scripts/changelog-release-check.py`를 다시 검증하고,
+   `scripts/cut-release.py --extract-notes`로 해당 버전의 릴리스 노트를 추출해
+   annotated `v<version>` 태그를 푸시한 뒤 GitHub Release를 생성합니다.
+2. 이어서 `.github/workflows/cli-release-assets.yml`을 `workflow_call`로 호출해
+   네이티브 CLI 아카이브 4종과 `SHA256SUMS`를 빌드하고 GitHub Release에
+   첨부합니다.
+3. 이미 `v<version>` 태그가 존재하는 일반 PR 병합에서는 아무 작업 없이 즉시
+   종료합니다.
 
 정식 소스 릴리스 tag는 `v<version>`이며 첫 공개 릴리스는 `v0.1.0`을
-사용합니다. 원격 CI와 full release preflight가 배포할 정확한 commit에서
-통과한 뒤에만 생성합니다.
+사용합니다. 수동 bootstrap 또는 폴백 태깅 역시 배포할 정확한 commit에서 원격
+CI와 full release preflight가 통과한 뒤에만 생성하는 동일한 계약을 따릅니다:
 
 ```bash
 git tag -a v0.1.0 -m "AideMemo 0.1.0"
