@@ -2,11 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - **Rex 4-tier memory topology, zero-config setup, and cross-host sync** — `Host -> Session -> Tab -> Pane` scope hierarchy (`rex-tab:<window_id>`), one-command `aidememo rex setup --force` bootstrap across Rex Lua (`plugins/rex/aidememo.lua`) and coding agent configs, cross-tab/session linking (`rex sessions|tabs|move-tab|link`), spare-host probing and handoff (`rex hosts --probe`, `--rex-wake`, `--rex-host auto`, `--with-patch`), Primary/Client cluster sync (`rex promote|join|sync`), and bilingual `docs/REX.md` documentation.
-- **Single-engine SQLite 3.51 WAL consolidation and workspace slimming** — standardized local storage on bundled SQLite 3.51 (`rusqlite 0.41`, FTS5 BM25 + HNSW + WAL + cold archive), removing legacy `redb`, DuckDB, PostgreSQL, remote SSOT server, Elixir NIF, and C FFI crates to cut workspace Rust LOC by ~49% across `aidememo-core`, `aidememo-cli`, `aidememo-napi`, and `aidememo-python`.
-- **CI/CD workflow optimization** — path-aware change gating for `CI` and GitHub Pages, shared compiled CLI artifact reuse across smoke/soak/Hermes jobs, and dedicated S3 optional-feature Rust cache.
+- **SQLite 3.51 JSONB analytics & automated release pipeline** — local zero-dependency `aidememo analytics` (`stats`, `query`, `report`, `rebuild`) over SQLite JSONB; lockstep release automation via `scripts/cut-release.py`, `mise run release-cut`, `.github/workflows/release-cut.yml`, and `.github/workflows/auto-release.yml`.
 - **Handoff concurrency and lookup hardening** — assignment transitions now use
   optimistic compare-and-swap revisions so concurrent accept, heartbeat, and
   return writers fail closed instead of overwriting newer state. Automatic
@@ -87,8 +88,18 @@
   authentication, exactly-once execution, live-model task success, or Hermes
   `spawn_fn` registration.
 
+### Changed
+
+- **Single-engine SQLite 3.51 WAL default (Breaking from `0.1.0`)** — standardized local storage on bundled SQLite 3.51 (`rusqlite`, FTS5 BM25 + JSONB + WAL + cold archive + HNSW), cutting workspace Rust LOC by ~49% across `aidememo-core`, `aidememo-cli`, `aidememo-napi`, and `aidememo-python`.
+- **Compact documentation & CI/CD acceleration** — shortened `README.md` and `README.ko.md` by ~67%, moved memory-system comparisons and academic references to `COMPARE.md`, grouped reference docs under Docusaurus `Reference`, enabled path-aware CI/Pages gating, and eliminated offline HuggingFace weight downloads from test paths (`CI` wall time reduced from ~30m to ~2.5m).
+
+### Removed
+
+- **Legacy storage backends and unmaintained bindings/crates** — removed `redb` (`--features redb`), DuckDB analytics, PostgreSQL backup, remote SSOT server (`--remote-profile`, `replica pull`), `aidememo-nif` (Elixir NIF), and `aidememo-ffi` (C ABI FFI).
+
 ### Fixed
 
+- **FTS5 BM25 English stopword leakage guard** — filters common English stopwords (`the`, `at`, `and`, `for`, etc.) inside `fts_search_conn` while preserving short technical tokens (`s3`, `db`, `id`) and non-ASCII terms to prevent unrelated cross-topic hits.
 - **Fail-closed handoff result links** — `handoff return` now accepts evidence
   only when the fact is attached to the handed-off session, uses the exact
   assignment `source_id`, and carries the receiving actor as writer provenance.
