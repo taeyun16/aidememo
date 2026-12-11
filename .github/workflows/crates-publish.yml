@@ -61,29 +61,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          write_outputs() {
+            {
+              echo "version=${1}"
+              echo "should_run=${2}"
+              echo "publish_live=${3}"
+            } >> "$GITHUB_OUTPUT"
+          }
+
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            VERSION="$INPUT_VERSION"
-            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            echo "publish_live=${INPUT_PUBLISH}" >> "$GITHUB_OUTPUT"
+            write_outputs "$INPUT_VERSION" "true" "$INPUT_PUBLISH"
             exit 0
           fi
 
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
           if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             echo "Tag ${TAG} does not exist; skipping crates.io publish."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "publish_live=false" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "false" "false"
             exit 0
           fi
 
           if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} is not published yet; skipping crates.io publish."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "publish_live=false" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "false" "false"
             exit 0
           fi
 
@@ -96,14 +98,12 @@ jobs:
 
           if [[ "$core_code" == "200" && "$cli_code" == "200" ]]; then
             echo "aidememo-core and aidememo-cli ${VERSION} are already on crates.io; skipping."
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "publish_live=false" >> "$GITHUB_OUTPUT"
+            write_outputs "$VERSION" "false" "false"
             exit 0
           fi
 
           echo "Release ${TAG} is ready and needs crates.io upload (core=${core_code}, cli=${cli_code})."
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          echo "publish_live=true" >> "$GITHUB_OUTPUT"
+          write_outputs "$VERSION" "true" "true"
 
   publish:
     name: publish Rust crates
