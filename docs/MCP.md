@@ -46,43 +46,21 @@ and read-only hooks. Hermes, Cursor, OpenClaw, and OpenCode also have installer
 targets. pi is intentionally skill-only because it does not accept MCP. See
 [`Coding Agent Setup`](CODING_AGENTS.md) for the complete matrix.
 
-### Authenticated remote handoff profiles
+### Zero-config Rex & user-scoped MCP
 
-Install each isolated Codex account separately when handoff state should live
-in one remote SSOT project:
+Inside the [Rex terminal multiplexer](REX.md), run `aidememo rex setup --force`
+once to register user-scoped MCP servers across all tabs (`claude mcp add -s
+user` for Claude Code, plus Codex, Cursor, OpenCode, Antigravity, and Hermes),
+install `~/.agents/skills/aidememo` and `SessionStart` hooks, and promote the
+default store to `~/.aidememo/store.sqlite` with `store.lock_retry_ms = 5000`.
 
-```bash
-aidememo auth login https://memory.example.com \
-  --profile codex-p1 --project-id aidememo --token-file /secure/p1.token
-aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
-  --target codex --codex-home /profiles/codex-p1 \
-  --source-id project:aidememo --remote-profile codex-p1
-
-aidememo auth login https://memory.example.com \
-  --profile codex-p2 --project-id aidememo --token-file /secure/p2.token
-aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
-  --target codex --codex-home /profiles/codex-p2 \
-  --source-id project:aidememo --remote-profile codex-p2
-```
-
-The installer authenticates to the server, derives `AIDEMEMO_ACTOR_ID` from
-the persisted bearer binding, and pins `mcp --remote-profile NAME` in that
-account's config. It rejects a caller-provided actor override and refuses to
-copy one remote credential profile into several Codex homes. Run the command
-once per account, then restart that agent so it reloads MCP configuration.
-
-In this connected hybrid mode, `aidememo_handoff` previews from the embedded
-store and sends through the remote SSOT when `dispatch=true`.
-`aidememo_handoff_inbox` routes list, outbox, show/status, accept, and return to
-the authenticated server. Other memory tools continue to use the pinned local
-store; a receiver result fact is uploaded as canonical evidence during return.
-The server must be reachable at install, MCP startup, and remote handoff calls.
-Use `aidememo replica pull --remote-profile NAME` outside the MCP process when
-an offline canonical exact-read cache is needed. Pull bootstraps atomically and
-then applies revision-pinned changes. The resulting
-`<store>.replica.sqlite` is separate from the pinned embedded search store and
-is not refreshed implicitly at MCP startup. HTTP `mcp-serve`, retrieval-index
-replicas, and offline writes are not part of this profile path yet.
+When `aidememo mcp` runs inside a Rex pane (`REX_BLOCK`) without an explicit
+`AIDEMEMO_SOURCE_ID` or tool `source_id`, it automatically scopes writes to
+`rex-tab:<window_id>`, merges linked tab/session namespaces with `|` on reads,
+and attaches `session_id` to `aidememo_fact_add` / `aidememo_fact_add_many`
+when bound. When `rex.role = "client"` and the configured Primary is reachable,
+stdio `tools/call` requests (except local `topology` and `hosts` queries)
+forward to the Primary HTTP MCP endpoint automatically.
 
 ## HTTP MCP server
 
@@ -98,9 +76,8 @@ Then point MCP clients at:
 http://127.0.0.1:3000/mcp
 ```
 
-HTTP mode is still useful for warm model reuse and shared writes. It is
-especially recommended for redb stores, where only one writer process can hold
-the database lock at a time.
+HTTP `mcp-serve` mode is useful for warm model reuse, Primary/Client Rex clusters, and
+sustained concurrent writes over the shared SQLite 3.51 WAL store.
 
 For a network-exposed shared store, bind each bearer token to one source and
 writer identity instead of giving every client the same unscoped token:
@@ -157,8 +134,8 @@ Most agent workflows only need these tools:
 | `aidememo_search` | The agent needs pinpoint retrieval |
 | `aidememo_aggregate` | The agent needs exact counts, totals, date sets, or timelines |
 | `aidememo_session_canvas` | The agent is resuming a long tracked workflow |
-| `aidememo_handoff` | An orchestrator is routing the tracked workflow to another agent or profile |
-| `aidememo_handoff_inbox` | Receiver list/accept/return plus sender outbox/status for a session assignment |
+| `aidememo_handoff` | An orchestrator is routing the tracked workflow to another agent, profile, or Rex pane/host |
+| `aidememo_handoff_inbox` | Receiver list/accept/return, sender outbox/status, or Rex `topology` / `hosts` inspection |
 | `aidememo_profile_export` | The agent needs a compact read-only project profile |
 | `aidememo_fact_add` | The agent learned a new fact |
 | `aidememo_fact_add_many` | The agent learned several facts and should batch them |
@@ -206,7 +183,9 @@ aidememo_fact_add
 Start with [`Hand off a tracked task`](HANDOFF.md) for the user-facing
 round trip. The calls below document the lower-level MCP envelope.
 
-Before another worker takes over, call `aidememo_handoff`:
+Before another worker takes over, call `aidememo_handoff` (including optional
+Rex routing fields `rex_host`, `rex_session`, `rex_tab`, `rex_block`, `rex_wake`,
+`rex_spawn`, `workspace`, and `with_patch`):
 
 ```json
 {
@@ -218,18 +197,24 @@ Before another worker takes over, call `aidememo_handoff`:
   "focus": "Verify the patch and run the focused regression test",
   "done_when": "Focused tests pass and review findings are recorded",
   "source_id": "team-a",
+  "rex_host": "auto",
+  "rex_session": "Future",
+  "rex_spawn": "window",
+  "with_patch": true,
   "dispatch": true
 }
 ```
 
 Without `dispatch`, the result is the existing read-only Markdown preview. With
 dispatch, AideMemo additionally stores a pending pointer that the receiving
-account pulls through `aidememo_handoff_inbox`. Use `action: "list"`, then
-`action: "accept"` with the returned `handoff_id`; accept returns the packet
-rendered from the current session plus a structured resume environment. The
-installable worker also passes a unique `claim_id`; only that claim may retry
-an active automatic assignment. After a fact-linked failed return, a new claim
-may reclaim it and increments `attempt_count`. The
+account pulls through `aidememo_handoff_inbox`. Use `action: "topology"` or
+`action: "hosts"` before dispatch to inspect Rex sessions, tabs, and host spare
+capacity (`probe: true` by default). For assignment lifecycle calls, use
+`action: "list"`, then `action: "accept"` with the returned `handoff_id`; accept
+returns the packet rendered from the current session plus a structured resume
+environment. The installable worker also passes a unique `claim_id`; only that
+claim may retry an active automatic assignment. After a fact-linked failed
+return, a new claim may reclaim it and increments `attempt_count`. The
 receiver persists its evidence fact and calls `action: "return"` with
 `result_fact_id` and `outcome`. The sender uses `action: "outbox"` or
 `action: "status"` to recover that link. `outcome: "failed"` remains accepted;

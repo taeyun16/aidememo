@@ -112,8 +112,6 @@ main.branch_merge("./shared", branch="candidate-b")
 `aidememo-python`은 `branch_push(branch, destination, base=None)`와
 `branch_merge(source, branch=None)`을 제공합니다. `aidememo-napi`는 JSON
 문자열 보고서를 반환하는 `branchPush`, `branchMerge`를 제공합니다.
-`aidememo_nif`는 decode된 map 보고서를 반환하는
-`AideMemoNif.branch_push/4`, `AideMemoNif.branch_merge/3`을 제공합니다.
 로컬 경로는 이미 열린 네이티브 저장소 handle을 사용하므로 SDK 또는 plugin
 코드가 같은 파일을 다시 열지 않습니다. S3 지원은 CLI의 `--features s3`
 빌드가 제어하므로 S3 브랜치 URI는 CLI를 사용해야 합니다.

@@ -17,19 +17,18 @@ flowchart TB
   codex["Coding agents<br/>Codex / Claude Code / Cursor / Hermes"]
   human["Human CLI user"]
   scripts["Scripts and tests"]
-  plugins["Tool builders<br/>Python / Node / Elixir / C"]
+  plugins["Tool builders<br/>Python / Node"]
 
   cli["aidememo-cli<br/>commands and daemon"]
   mcp["MCP transports<br/>stdio: aidememo mcp<br/>HTTP/SSE: aidememo mcp-serve"]
   sdk["aidememo-agent-sdk<br/>Memory.open / search_rows / remember"]
-  bindings["Native bindings<br/>aidememo-python / aidememo-napi<br/>aidememo-nif / aidememo-ffi"]
+  bindings["Native bindings<br/>aidememo-python / aidememo-napi"]
 
   core["aidememo-core<br/>AideMemo API"]
-  backend["StoreKind dispatch<br/>SQLite default / redb optional"]
-  sqlite[("SQLite hot store<br/>entities / facts / relations")]
-  redb[("redb hot store<br/>optional Cargo feature")]
-  cold[("Cold tier<br/>*.cold.sqlite / *.cold.redb")]
-  indexes["Retrieval sidecars<br/>BM25 + semantic HNSW"]
+  backend["SqliteStore dispatch<br/>SQLite 3.51 WAL (FTS5 + JSONB)"]
+  sqlite[("SQLite 3.51 WAL hot store<br/>entities / facts / relations / FTS5 / JSONB")]
+  cold[("Cold tier<br/>*.cold.sqlite")]
+  indexes["Retrieval sidecars<br/>BM25 (FTS5) + semantic HNSW"]
   shadow["Optional fact-type shadow log<br/>reviewed JSONL; no write mutation"]
 
   subgraph optional_models["Opt-in local model sidecars - downloaded separately"]
@@ -51,7 +50,6 @@ flowchart TB
   bindings --> core
   core --> backend
   backend --> sqlite
-  backend --> redb
   core --> cold
   core --> indexes
   cli -. "AIDEMEMO_FACT_TYPE_SHADOW_LOG" .-> shadow
@@ -61,10 +59,10 @@ flowchart TB
   privacy_model -. "privacy.provider" .-> core
 ```
 
-The public dispatch point is `AideMemo` in `aidememo-core`. Storage selection is
-centralized behind `StoreKind`: SQLite / `libsqlite` is the default runtime
-backend, while `redb` is selected only when the crate is built with the optional
-Cargo feature and the config or CLI asks for it.
+The public dispatch point is `AideMemo` in `aidememo-core`. Storage runs
+directly on the unified `SQLite` 3.51 WAL engine (`SqliteStore` with FTS5 and
+JSONB, retiring the legacy `StoreKind` multi-backend split) with
+`store.lock_retry_ms` backoff for concurrent local CLI and MCP writers.
 
 The solid storage and retrieval path runs without an external LLM API. The
 dotted model edges are explicit local opt-ins, not hidden dependencies:
@@ -92,13 +90,31 @@ graph relations before limits are applied.
 Entity names and types remain a shared ontology, so this is a cooperating-agent
 partition rather than hostile tenant isolation. See
 [`Shared Memory Layer`](SHARED_MEMORY.md) for the deployment patterns and trust
-boundary.
+boundary, and [`Rex Memory Layer`](REX.md) for tab-isolated multi-pane and
+multi-host Rex cluster topologies.
 
-The accepted server target uses independent tenant/project identities, an
-ordered change log with deletion tombstones, and local stores as explicit read
-caches or offline branches. That target is not implemented by the current
-`mcp-serve` process. See [`Server and SSOT Architecture`](SERVER_SSOT.md) for
-the staged portability contract across hosted and on-premises deployments.
+## Rex 4-Tier Topology & Cluster
+
+```mermaid
+flowchart TB
+  rex_primary["Primary Rex Host<br/>~/.aidememo/store.sqlite WAL<br/>authenticated mcp-serve :3030"]
+  rex_client["Client Rex Host<br/>rex -S tunnel + rex sync<br/>local read/write cache"]
+  rex_session["Rex Session<br/>work / Future"]
+  rex_tab["Rex Tab (window_id)<br/>primary write: rex-tab:&lt;window_id&gt;<br/>read merge: | linked sources"]
+  rex_pane["Rex Pane ($REX_BLOCK)<br/>SessionStart + MCP + CAS handoff"]
+
+  rex_primary <-->|"aidememo rex join --tunnel / rex sync"| rex_client
+  rex_primary --> rex_session
+  rex_session --> rex_tab
+  rex_tab --> rex_pane
+```
+
+`aidememo rex setup --force` promotes the unconfigured store to
+`~/.aidememo/store.sqlite`, sets `store.lock_retry_ms = 5000`, installs
+`~/.config/rex/aidememo.lua` and `SessionStart` hooks, and isolates each Rex
+Tab (`window_id`) to `rex-tab:<window_id>` while joining linked namespaces with
+`|` on reads. See [`Rex Memory Layer`](REX.md) for `rex promote`, `rex join`,
+`rex link`, and `--rex-host auto` spare-host handoffs.
 
 ## Retrieval flow
 
@@ -235,13 +251,13 @@ semantic conflicts between competing decisions remain application policy.
 | System area | Primary implementation | Public docs |
 |---|---|---|
 | CLI commands and parsers | `crates/aidememo-cli/src/cmd/mod.rs`, `crates/aidememo-cli/src/main.rs` | [`CLI Usage`](CLI.md), [`Feature Inventory`](FEATURES.md) |
-| MCP tools and schemas | `crates/aidememo-cli/src/cmd/mcp_tools.rs` | [`MCP Setup`](MCP.md), [`Agent Workflows`](AGENT_WORKFLOWS.md) |
-| Shared-memory identity boundary | `crates/aidememo-cli/src/cmd/mcp_serve.rs`, `crates/aidememo-core/src/backend.rs` | [`Shared Memory Layer`](SHARED_MEMORY.md), [`MCP Setup`](MCP.md) |
-| Server / SSOT foundation | `crates/aidememo-domain`, `aidememo-service`, `aidememo-store-local`, `aidememo-server`, `aidememo-client`, and `aidememo-artifacts`; bounded typed session/fact/handoff/artifact HTTP, transactional actor mailbox indexes, raw `custom.*` resources, an isolated exact-read replica, durable local artifact GC, feature-gated S3/R2 direct transfer, and disposable local MinIO conformance exist, while PostgreSQL, managed R2/AWS conformance, multipart transfer, retrieval projection, HTTP MCP gateway routing, and offline writes remain proposed | [`Server and SSOT Architecture`](SERVER_SSOT.md) |
-| Core API and retrieval | `crates/aidememo-core/src/lib.rs`, `search.rs`, `graph.rs` | [`Architecture`](ARCHITECTURE.md), [`Operations`](OPERATIONS.md) |
-| Storage dispatch | `crates/aidememo-core/src/backend.rs`, `sqlite_store.rs`, `store.rs` | [`Operations`](OPERATIONS.md), [`Feature Inventory`](FEATURES.md) |
+| MCP tools and schemas | `crates/aidememo-cli/src/cmd/mcp/mcp_tools/mod.rs`, `crates/aidememo-cli/src/cmd/mcp/mcp_tools/schemas.json` | [`MCP Setup`](MCP.md), [`Agent Workflows`](AGENT_WORKFLOWS.md) |
+| Shared-memory identity boundary | `crates/aidememo-cli/src/cmd/mcp/mcp_serve.rs`, `crates/aidememo-core/src/sqlite_store/mod.rs` | [`Shared Memory Layer`](SHARED_MEMORY.md), [`MCP Setup`](MCP.md) |
+| Rex terminal binding | `crates/aidememo-cli/src/cmd/workflow/rex/mod.rs`, `crates/aidememo-cli/src/cmd/setup/rex_bootstrap.rs`, `plugins/rex/aidememo.lua` | [`Rex Memory Layer`](REX.md), [`Shared Memory Layer`](SHARED_MEMORY.md) |
+| Core API and retrieval | `crates/aidememo-core/src/lib.rs`, `crates/aidememo-core/src/search/mod.rs`, `crates/aidememo-core/src/graph.rs` | [`Architecture`](ARCHITECTURE.md), [`Operations`](OPERATIONS.md) |
+| Storage dispatch | `crates/aidememo-core/src/sqlite_store/mod.rs`, `crates/aidememo-core/src/sqlite_store/ops.rs` | [`Operations`](OPERATIONS.md), [`Feature Inventory`](FEATURES.md) |
 | Python agent SDK | `packages/aidememo-agent-sdk/src/aidememo_agent/sdk.py` | [`Python SDK`](SDK.md), [`Agent Workflows`](AGENT_WORKFLOWS.md) |
-| Native bindings | `crates/aidememo-python`, `crates/aidememo-napi`, `crates/aidememo-nif`, `crates/aidememo-ffi` | [`Python SDK`](SDK.md), package READMEs |
+| Native bindings | `crates/aidememo-python`, `crates/aidememo-napi` | [`Python SDK`](SDK.md), package READMEs |
 | Privacy filtering sidecar | `scripts/privacy_filter_mlx_sidecar.py` | [`Operations`](OPERATIONS.md) |
 | Validation and release gates | `scripts/changelog-release-check.py`, `scripts/registry-readiness-check.py`, `scripts/cargo-package-readiness.sh`, `scripts/docs-feature-gate.py`, `scripts/docs-i18n-status.py`, `scripts/docs-site-e2e.py`, `scripts/*smoke*.sh`, `scripts/ci-local.sh` | [`Measurements`](MEASUREMENTS.md), [`Release Checklist`](RELEASE.md) |
 
@@ -267,8 +283,8 @@ currently checks:
   sidecar boundaries;
 - Korean translation coverage and source fingerprints match the public English
   docs, with intentional English fallbacks recorded explicitly;
-- public wording keeps SQLite as the default backend and redb as the optional
-  Cargo-feature backend.
+- public wording keeps `SQLite` 3.51 WAL as the default local backend and
+  documents Rex integration in [`Rex Memory Layer`](REX.md).
 
 `scripts/docs-site-e2e.py` is the rendered-site gate. It builds Docusaurus and
 checks that the English and Korean sitemaps, sidebar, homepage cards,

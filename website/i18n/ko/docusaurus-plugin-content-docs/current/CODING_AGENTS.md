@@ -8,6 +8,19 @@ description: Claude Code, Codex, Hermes Agent, pi, Cursor, OpenClaw, OpenCode에
 AideMemo는 MCP, Agent Skill, 네이티브 플러그인, 직접 CLI 사용을 지원합니다.
 사용하는 코딩 에이전트가 지원하는 가장 작은 통합 방식을 선택하세요.
 
+## Rex 터미널 (모든 에이전트 자동 부트스트랩)
+
+Rex 터미널 멀티플렉서를 사용 중이라면 명령 하나로 호스트 수준 Lua 통합,
+공유 저장소 설정, 감지된 모든 코딩 에이전트의 스킬·MCP 설정·`SessionStart`
+훅을 한 번에 설치할 수 있습니다:
+
+```bash
+aidememo rex setup --force
+```
+
+탭별 격리, 라이브 패인 깨우기, 다중 호스트 클러스터 설정은
+[`Rex 메모리 레이어`](REX.md)를 참고하세요.
+
 ## 통합 방식 선택
 
 | 에이전트 | 권장 경로 | 대안 | 프로필 설정 |

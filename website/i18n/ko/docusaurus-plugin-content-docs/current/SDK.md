@@ -30,22 +30,15 @@ python -m pip install "aidememo-agent-sdk[binding]"
 |---|---|---|---|
 | Python 네이티브 | `aidememo-python` | PyPI에 배포됨 | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-python) |
 | Node.js | `aidememo-napi` | npm에 root wrapper와 platform 패키지 배포됨 | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-napi) |
-| Elixir | `aidememo_nif` | 로컬/경로 바인딩 문서 준비 완료; Hex 배포 워크플로는 아직 없음 | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-nif) |
-| C ABI | `aidememo-ffi` | Rust 크레이트와 C 헤더/링크 문서 | [README](https://github.com/taeyun16/aidememo/tree/main/crates/aidememo-ffi) |
 
 모든 네이티브 바인딩은 CLI와 같은 백엔드 선택자를 사용합니다. 백엔드를
 생략하거나 빈 문자열을 전달하면 컴파일된 기본값을 사용합니다. 기본 빌드는
 SQLite를 포함하며 열 때 선택할 수 있습니다(`backend="sqlite"` 또는
 `backend="libsqlite"` / `{ backend: "sqlite" }` 또는
-`{ backend: "libsqlite" }` / `backend: "sqlite"` 또는
-`backend: "libsqlite"` / `aidememo_open_with_backend(..., "sqlite")` 또는
-`aidememo_open_with_backend(..., "libsqlite")`). redb 저장소를 열어야 할 때는
-Cargo `redb` 기능으로 빌드합니다.
+`{ backend: "libsqlite" }`).
 
 브랜치 로그 helper는 현재 Python composition SDK, `aidememo-python`,
-`aidememo-napi`, `aidememo_nif`에서 이미 열린 handle을 통한 로컬 브랜치
-아티팩트에 제공됩니다. C ABI 호출자는 저수준 ABI에 해당 표면이 필요해질
-때까지 CLI의 `aidememo branch ...` 명령을 사용해야 합니다.
+`aidememo-napi`에서 이미 열린 handle을 통한 로컬 브랜치 아티팩트에 제공됩니다.
 
 ## 외부 Codex 또는 Claude 핸드오프 실행
 
@@ -138,8 +131,6 @@ AideMemo를 노출하세요.
 | `aidememo-agent-sdk` | `Memory.open(source_id=...)`, per-call 또는 per-item override 가능 | `Memory.open(actor_id=...)`, workflow/fact write에 적용 |
 | `aidememo-python` | source-aware read, relation, workflow, fact write의 `source_id=` | workflow/fact write 또는 `fact_add_many` item의 `actor_id=` |
 | `aidememo-napi` | option 또는 method에 문서화된 positional source argument의 `sourceId` | workflow/fact write 또는 batch item의 `actorId` |
-| `aidememo_nif` | operation option의 `source_id:` | fact write 또는 batch item의 `actor_id:` |
-| `aidememo-ffi` | `_scoped` 함수와 각 batch item의 `source_id` | `aidememo_fact_add_scoped` 또는 각 batch item의 `actor_id` |
 
 이는 상호 적대적인 multi-tenant security boundary가 아닙니다. Native SDK
 호출자는 다른 source를 선택할 수 있고 entity name/type은 공유 ontology를
@@ -148,9 +139,8 @@ AideMemo를 노출하세요.
 binding을 사용하세요.
 
 `storage_backend`는 선택 사항이며 CLI와 네이티브 바인딩 선택자와 같은 값을
-사용합니다. 컴파일된 기본값은 생략하거나 빈 문자열을 전달하고, 기본 로컬
-SQLite 백엔드는 `"sqlite"` 또는 `"libsqlite"`, 설치된 바인딩이나 CLI가
-Cargo `redb`로 빌드된 경우에는 `"redb"`를 사용합니다. SDK는 선택자를
+사용합니다. 컴파일된 기본값은 생략하거나 빈 문자열을 전달하고, 로컬 SQLite
+백엔드는 `"sqlite"` 또는 `"libsqlite"`를 사용합니다. SDK는 선택자를
 `aidememo-python`과 subprocess 폴백(`aidememo --backend ...`) 모두에
 전달합니다.
 

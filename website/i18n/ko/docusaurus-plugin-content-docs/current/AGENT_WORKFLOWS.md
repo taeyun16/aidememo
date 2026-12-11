@@ -130,6 +130,11 @@ aidememo handoff run codex-two
 aidememo handoff show handoff-...
 ```
 
+Rex 환경에서는 `handoff send`에 `--rex-wake`를 전달해 라이브 Rex 패인에
+정제된 한 줄 깨우기 프롬프트를 보내거나, `handoff run`에 `--via rex
+--rex-host auto`를 전달해 부하가 가장 적은 여유 Rex 호스트로 실행을 오프로드할
+수 있습니다([`Rex 메모리 레이어`](REX.md) 참고).
+
 Codex config root는 `CODEX_HOME`으로 전달되며 기본 `core` 환경 정책은 무관한
 계정 토큰을 자식 프로세스에 상속하지 않습니다.
 

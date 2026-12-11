@@ -227,7 +227,7 @@ floor, modest 7-day window, auto-capture off).
 
 | Key | Default | Notes |
 |---|---|---|
-| `store_path` | AideMemo config resolution | Override the local store location. SQLite is the default; redb requires an explicit redb build/config. |
+| `store_path` | AideMemo config resolution | Override the local SQLite store location. |
 | `source_id` | unset | Default namespace for scoped tool reads/writes. Explicit tool `source_id` values override it; `AIDEMEMO_SOURCE_ID` is also honored when config is unset. |
 | `actor_id` | unset | Default writer identity stored with new facts. Explicit write `actor_id` values override it; `AIDEMEMO_ACTOR_ID` is also honored when config is unset. |
 | `source_from_hermes` | `none` | Opt-in fallback when `source_id` and `AIDEMEMO_SOURCE_ID` are unset. `board` maps `HERMES_KANBAN_BOARD` to `hermes:board:<slug>`; `board_tenant` appends `:tenant:<tenant>` when `HERMES_TENANT` is present. Explicit source values always win. |
@@ -239,7 +239,7 @@ floor, modest 7-day window, auto-capture off).
 | `auto_capture.detect_in` | `both` | Scan `user`, `assistant`, or `both` sides of each turn. |
 | `dry_run` | unset | Legacy alias: explicit `dry_run: true` enables pending capture for old configs. |
 | `confidence_floor` | `0.85` | 0.7–1.0; lower = more captures (and more noise). |
-| `lock_retry_ms` | `5000` | CLI fallback waits this long for short local-store write collisions. SQLite schema initialization and writes retry with jitter inside this budget; redb retries the exclusive open lock. Set `0` for fail-fast debugging. |
+| `lock_retry_ms` | `5000` | CLI fallback waits this long for short local-store write collisions. SQLite schema initialization and writes retry with jitter inside this budget. Set `0` for fail-fast debugging. |
 | `default_entities` | `[]` | Legacy alias for entities to attach when direct capture is explicitly enabled. |
 | `pending_log` | `~/.hermes/state/aidememo-pending.jsonl` | Override the dry-run audit log path. |
 

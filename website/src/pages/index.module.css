@@ -104,6 +104,20 @@
   object-fit: contain;
 }
 
+.brandPlus {
+  color: rgb(231 242 239 / 0.56);
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.rexLogoMark {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
 .productName {
   margin: 22px 0 10px;
   color: #fff;
@@ -282,6 +296,17 @@
 .memoryCore img {
   width: 62px;
   height: 62px;
+}
+
+.memoryCoreIcons {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.rexCoreIcon {
+  border-radius: 14px;
 }
 
 .memoryCore div {

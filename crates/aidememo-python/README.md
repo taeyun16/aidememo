@@ -68,17 +68,11 @@ print(stats)  # {entities_added, facts_added, ...}
 
 SQLite is the default local backend. Omit `backend` or pass an empty string to
 use the compiled default. Pass `backend="sqlite"` or `backend="libsqlite"` to
-select SQLite explicitly. To open redb stores, build the extension with the
-Cargo `redb` feature and pass `backend="redb"`:
-
-```bash
-cd crates/aidememo-python
-../../scripts/maturin.sh develop --release --features redb
-```
+select SQLite explicitly:
 
 ```python
+g = aidememo.AideMemo("./_meta/wiki.sqlite", backend="sqlite")
 g = aidememo.AideMemo("./_meta/wiki.sqlite", backend="libsqlite")
-g = aidememo.AideMemo("./_meta/wiki.redb", backend="redb")
 ```
 
 ## Workflow start

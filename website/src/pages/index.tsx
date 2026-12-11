@@ -79,6 +79,14 @@ const workflowSteps: WorkflowStep[] = [
 
 const interfaceLinks: InterfaceLink[] = [
   {
+    name: 'Rex',
+    detail: translate({
+      id: 'homepage.interface.rex',
+      message: 'Zero-config 4-tier topology, tab isolation, and spare-host handoff',
+    }),
+    to: '/docs/REX',
+  },
+  {
     name: 'MCP',
     detail: translate({
       id: 'homepage.interface.mcp',
@@ -106,7 +114,7 @@ const interfaceLinks: InterfaceLink[] = [
     name: 'Native',
     detail: translate({
       id: 'homepage.interface.native',
-      message: 'Python, Node, Elixir, and C bindings',
+      message: 'Python and Node in-process bindings',
     }),
     to: '/docs/ARCHITECTURE',
   },
@@ -125,6 +133,19 @@ const docLinks: DocLink[] = [
       description: 'Homepage link description for the AideMemo introduction.',
     }),
     to: '/docs/INTRODUCTION',
+  },
+  {
+    title: translate({
+      id: 'homepage.card.rex.title',
+      message: 'Rex memory layer',
+      description: 'Homepage link title for the Rex integration guide.',
+    }),
+    description: translate({
+      id: 'homepage.card.rex.description',
+      message: 'Auto-bootstrap agents, isolate tabs, link sessions, and offload across hosts.',
+      description: 'Homepage link description for the Rex integration guide.',
+    }),
+    to: '/docs/REX',
   },
   {
     title: translate({
@@ -272,7 +293,7 @@ function CopyCommand(): JSX.Element {
   );
 }
 
-function MemoryGraph({logoSrc}: {logoSrc: string}): JSX.Element {
+function MemoryGraph({logoSrc, rexLogoSrc}: {logoSrc: string; rexLogoSrc: string}): JSX.Element {
   return (
     <div
       className={styles.graphVisual}
@@ -294,9 +315,12 @@ function MemoryGraph({logoSrc}: {logoSrc: string}): JSX.Element {
         <span />
       </div>
       <div className={styles.memoryCore}>
-        <img src={logoSrc} alt="" />
+        <div className={styles.memoryCoreIcons}>
+          <img src={logoSrc} alt="" />
+          <img className={styles.rexCoreIcon} src={rexLogoSrc} alt="" />
+        </div>
         <div>
-          <span>SHARED PROJECT MEMORY</span>
+          <span>REX 4-TIER · SQLITE 3.51 WAL</span>
           <strong>What failed. Why. What comes next.</strong>
         </div>
       </div>
@@ -312,6 +336,7 @@ function MemoryGraph({logoSrc}: {logoSrc: string}): JSX.Element {
 
 function HomepageHero(): JSX.Element {
   const logoSrc = useBaseUrl('img/aidememo-logo.png');
+  const rexLogoSrc = useBaseUrl('img/rex-icon.png');
 
   return (
     <header className={styles.hero}>
@@ -328,8 +353,18 @@ function HomepageHero(): JSX.Element {
                 description: 'Alternative text for the AideMemo logo on the homepage.',
               })}
             />
+            <span className={styles.brandPlus} aria-hidden="true">×</span>
+            <img
+              className={styles.rexLogoMark}
+              src={rexLogoSrc}
+              alt={translate({
+                id: 'homepage.rexLogo.alt',
+                message: 'Rex terminal icon',
+                description: 'Alternative text for the Rex terminal icon on the homepage.',
+              })}
+            />
             <span>
-              <Translate id="homepage.eyebrow">Cross-agent project continuity</Translate>
+              <Translate id="homepage.eyebrow">Local-first memory layer for Rex & coding agents</Translate>
             </span>
           </div>
           <Heading as="h1" className={styles.productName}>
@@ -342,14 +377,14 @@ function HomepageHero(): JSX.Element {
           </p>
           <p className={styles.heroSubtitle}>
             <Translate id="homepage.hero.subtitle">
-              Carry decisions, failed attempts, and lessons across Hermes, Codex, Claude Code, and
-              other coding agents. No chat sync. No restart from zero. The default local memory
-              loop does not require an external LLM call.
+              The local-first memory layer for Rex and coding agents. Carry decisions, failed
+              attempts, and lessons across tabs, sessions, and hosts without chat sync or restarting
+              from zero. The default local memory loop does not require an external LLM call.
             </Translate>
           </p>
           <div className={styles.heroActions}>
-            <Link className={styles.primaryAction} to="/docs/INSTALLATION">
-              <Translate id="homepage.action.start">Give my agents memory</Translate>
+            <Link className={styles.primaryAction} to="/docs/REX">
+              <Translate id="homepage.action.start">Pair with Rex</Translate>
               <span aria-hidden="true">↓</span>
             </Link>
             <Link className={styles.secondaryAction} to="/docs/HANDOFF">
@@ -358,7 +393,7 @@ function HomepageHero(): JSX.Element {
             </Link>
           </div>
         </div>
-        <MemoryGraph logoSrc={logoSrc} />
+        <MemoryGraph logoSrc={logoSrc} rexLogoSrc={rexLogoSrc} />
       </div>
 
       <div className={styles.installRail} id="install">

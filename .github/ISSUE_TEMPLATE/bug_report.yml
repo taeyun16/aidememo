@@ -27,7 +27,7 @@ body:
       placeholder: |
         OS/arch: macOS 15 arm64
         Install: cargo install aidememo-cli
-        Runtime: rustc 1.96.0 / Node 24 / Python 3.13
+        Runtime: rustc 1.100.0 / Node 24 / Python 3.13
         Backend/features: sqlite, semantic
     validations:
       required: true
@@ -49,8 +49,7 @@ body:
         - aidememo-agent-sdk
         - aidememo-python
         - aidememo-napi
-        - aidememo-nif
-        - aidememo-ffi
+        - Rex integration
         - Hermes plugin
         - Documentation
     validations:

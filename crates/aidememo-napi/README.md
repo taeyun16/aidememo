@@ -80,17 +80,11 @@ npm test
 
 SQLite is the default local backend. Omit `backend` or pass an empty string to
 use the compiled default. Pass `backend: 'sqlite'` or `backend: 'libsqlite'` to
-select SQLite explicitly. To open redb stores, build the native package with
-the Cargo `redb` feature and pass `backend: 'redb'` when opening the store:
-
-```bash
-cd crates/aidememo-napi
-npm run build -- --features redb
-```
+select SQLite explicitly:
 
 ```js
-const sqlite = new AideMemoStore('./_meta/wiki.sqlite', { backend: 'libsqlite' });
-const g = new AideMemoStore('./_meta/wiki.redb', { backend: 'redb' });
+const sqlite = new AideMemoStore('./_meta/wiki.sqlite', { backend: 'sqlite' });
+const g = new AideMemoStore('./_meta/wiki.sqlite', { backend: 'libsqlite' });
 ```
 
 ## Workflow start
@@ -228,7 +222,7 @@ try {
 
 | Method | Returns |
 |---|---|
-| `new AideMemoStore(path, args?)` | store handle; defaults to SQLite. `args.backend` may be `"sqlite"` or `"libsqlite"` in default builds, or `"redb"` when built with the Cargo `redb` feature |
+| `new AideMemoStore(path, args?)` | store handle; defaults to SQLite. `args.backend` may be `"sqlite"` or `"libsqlite"` |
 | `search(query, { sourceId?, ... }?)` | JSON string: `SearchResult[]` |
 | `query(topic, { sourceId?, ... }?)` | JSON string: `QueryResult` |
 | `workflowStart(title, { sourceId?, actorId?, parentSessionId?, ... }?)` | JSON string: workflow context pack |

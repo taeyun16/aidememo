@@ -11,17 +11,18 @@ same tracked session to a named agent account with a clear focus and definition
 of done, then links the returned evidence to that session.
 
 > Handoff is currently an unreleased `main` feature. Public v0.1.0 artifacts do
-> not include these commands. Install both current-main entry points before
-> following the automatic path:
+> not include these commands. Build the current-main CLI before following the
+> automatic path:
 >
 > ```bash
 > cargo install --path crates/aidememo-cli
-> python -m pip install -e ./packages/aidememo-agent-sdk
-> aidememo-worker-lane --help
+> aidememo handoff --help
 > ```
 >
-> `aidememo handoff run` delegates to the SDK-installed
-> `aidememo-worker-lane`; the final command is the setup preflight.
+> `aidememo handoff run` executes the built-in pure-Rust worker lane directly
+> with zero Python runtime dependency (you can still set
+> `AIDEMEMO_WORKER_LANE_BIN` to delegate to `aidememo-worker-lane` from
+> `packages/aidememo-agent-sdk`).
 
 ## The short path
 
@@ -81,84 +82,70 @@ aidememo handoff outbox --actor-id codex-one
 The sender sees the returned outcome and linked result fact without opening the
 receiver's vendor-local chat.
 
-## Two accounts through one remote project
+## Rex live-pane, cross-session, and spare-host handoff
 
-Use named remote credential profiles when `codex-p1`, `codex-p2`, or a Hermes
-gateway run as separate authenticated actors against one server. These are
-credential profiles, unlike the credential-free local `agent` profiles used by
-`handoff run`.
+Inside the [Rex terminal multiplexer](REX.md), handoffs can wake a live
+interactive pane, spawn a worker inside another Rex session or split, or offload
+automatically onto a spare peer host:
+
+- **Wake a live interactive pane (`--rex-wake`)**: send a sanitized one-line
+  wakeup prompt to an already-running Claude Code, Codex, or Hermes pane in
+  another Rex session or tab:
+
+  ```bash
+  aidememo handoff send codex-two \
+    --focus "Review the Redis timeout patch" \
+    --done-when "Focused tests pass and review findings are recorded" \
+    --rex-session Future \
+    --rex-tab "Review Tab" \
+    --rex-wake
+  ```
+
+- **Launch inside a Rex window or split (`--via rex` / `--rex-spawn`)**: run
+  the receiving worker inside a Rex-managed pane instead of a foreground shell:
+
+  ```bash
+  aidememo handoff run --via rex codex-two --next
+  aidememo handoff send codex-two \
+    --focus "Run full integration tests" \
+    --done-when "Integration suite passes and result fact recorded" \
+    --rex-session Future \
+    --rex-spawn window
+  ```
+
+- **Offload to a spare host (`--rex-host auto` + `--with-patch`)**: probe CPU
+  load, free RAM, and active panes across Rex hosts, pick the highest-scoring
+  spare host, and attach any uncommitted git diff (up to 256 KiB) to the
+  handoff packet so the remote worker can apply it with `--apply-patch`:
+
+  ```bash
+  aidememo rex hosts --probe
+
+  aidememo handoff send codex-two \
+    --rex-host auto \
+    --rex-session Future \
+    --rex-spawn window \
+    --with-patch \
+    --focus "Run tests on spare host" \
+    --done-when "All tests pass and result fact recorded"
+  ```
+
+To share one canonical SQLite WAL store across those hosts, promote one host to
+Primary, join from Client hosts over a `rex -S` SSH tunnel, and sync
+incrementally:
 
 ```bash
-aidememo auth login https://memory.example.com \
-  --profile codex-p1 --project-id aidememo \
-  --token-file ~/.config/aidememo/codex-p1.token
-aidememo auth login https://memory.example.com \
-  --profile codex-p2 --project-id aidememo \
-  --token-file ~/.config/aidememo/codex-p2.token
+# On the Primary host
+aidememo rex promote --port 3030 --rex-host primary-box
 
-# The sender routes the existing local tracked session into the remote SSOT.
-aidememo handoff --remote-profile codex-p1 send codex-p2 \
-  --source-id project:aidememo \
-  --focus "Review the remote boundary" \
-  "$AIDEMEMO_SESSION_ID"
-
-# The receiver identity comes from the codex-p2 bearer token.
-aidememo handoff --remote-profile codex-p2 inbox \
-  --source-id project:aidememo
-eval "$(aidememo --store ./codex-p2.sqlite handoff \
-  --remote-profile codex-p2 accept handoff_...)"
-
-# Accept materialized the canonical session and bounded context packet into
-# codex-p2's selected embedded store. Write receiver-owned evidence there.
-aidememo --store ./codex-p2.sqlite fact add "Remote review passed" --type note --entities Release \
-  --source-id project:aidememo --actor-id codex-p2
-aidememo --store ./codex-p2.sqlite handoff --remote-profile codex-p2 return \
-  --outcome succeeded --result-fact-id 01... handoff_...
-
-aidememo handoff --remote-profile codex-p1 outbox
+# On a Client host
+aidememo rex join --rex-host primary-box --port 3030 --tunnel \
+  --token-file ~/.aidememo/primary.token
+aidememo rex sync
 ```
 
-Several named profiles may use the same URL, but each keeps its own bearer
-token and fixed project. `AIDEMEMO_REMOTE_PROFILE=codex-p2` may replace the
-repeated flag. Remote operations reject `--actor-id` and `--from`: the server's
-persisted token binding is the only actor authority.
-
-Remote `accept` derives its claim from project, authenticated actor, handoff,
-and attempt number; `return` derives its command from that claim and the exact
-result evidence. The client retries the identical HTTP body once after a
-transport failure. If a later CLI/MCP invocation finds that exact accept or
-return already present in canonical state, it returns `recovered: true` without
-creating another transition. A failed outcome deliberately advances to a new
-claim on the next accept.
-
-This does not yet make a brand-new `send` invocation idempotent. Each invocation
-mints a new handoff and context resource, so after an uncertain send response,
-look up the sender outbox and continue with the existing handoff ID. A future
-client operation key or offline outbox is required before rerunning `send` can
-be deduplicated across processes.
-
-This is currently a connected-write bridge. `send` stores a typed session,
-participant-scoped immutable context packet, and handoff pointer in the
-canonical ledger. `accept` verifies that route before materializing the session
-and packet as a source-scoped local context fact in the receiver's selected
-embedded store. The two accounts no longer need to share one SQLite file;
-subsequent retrieval and result authoring remain local. Remote `send`, `inbox`,
-`outbox`, `show/status`, `accept`, and `return` are implemented. Stdio MCP can use the same path after
-`mcp-install --remote-profile NAME`; the installer verifies the bearer actor and
-pins it to one agent profile. Remote `run`, heartbeat, board, HTTP MCP gateway
-routing, offline outbox, and retrieval indexing remain future work.
-`replica pull --remote-profile NAME` now bootstraps a separate exact-read cache
-from one atomic snapshot and advances it with revision-pinned changes, while
-`replica status/get` remains available without the server. Typed server facts
-are canonical handoff evidence but are not yet
-indexed by the embedded search engine.
-
-Remote replicas are actor-bound. Generic exact reads, snapshots, and change
-feeds expose a handoff and its `handoff_context` only to the authenticated
-sender or receiver, and the replica records that actor alongside tenant,
-project, and epoch. Run
-`replica reset --force` before reusing the same replica path with another remote
-profile.
+See [`Rex Memory Layer`](REX.md) for the full 4-tier topology (`Host -> Session
+-> Tab -> Pane`) and `git worktree` parallel editing guidelines.
 
 ## What stays the same
 

@@ -42,7 +42,6 @@ python3 scripts/docs-site-e2e.py
 | `aidememo stats` | Show store statistics. |
 | `aidememo ingest` | Ingest markdown files into the store. |
 | `aidememo sync` | Incrementally ingest local markdown or pull remote deltas from an MCP server. |
-| `aidememo replica` | Bootstrap, inspect, read, or explicitly reset a separate authenticated SSOT exact-read cache. |
 | `aidememo config` | Read and update local configuration. |
 | `aidememo model` | Inspect and manage local embedding model cache state. |
 | `aidememo feedback` | Record search-result feedback for ranking adaptation. |
@@ -63,8 +62,9 @@ python3 scripts/docs-site-e2e.py
 | `aidememo auto-relate` | Mine related-entity edges from semantic similarity. |
 | `aidememo overview` | Produce a first-impression snapshot of an unfamiliar store. |
 | `aidememo consolidate` | Deduplicate, expire, or GAC-cluster facts for lifecycle maintenance. |
+| `aidememo analytics` | Query local SQLite JSONB fact analytics. |
 | `aidememo auth` | Generate, store, list, and clear bearer-token credentials for HTTP MCP. |
-| `aidememo postgres` | PostgreSQL-specific logical backup, restore, tenant export, and tenant delete operations. |
+| `aidememo rex` | Manage 4-tier Rex terminal topology, tab isolation, cluster sync, and host/agent bootstrap. |
 
 ## CLI subcommands
 
@@ -77,8 +77,7 @@ python3 scripts/docs-site-e2e.py
 | Agent skills | `aidememo skill check`, `aidememo skill install` |
 | Backup / restore | `aidememo backup create`, `aidememo backup restore` |
 | Branch logs | `aidememo branch push`, `aidememo branch merge` |
-| Sync | `aidememo sync ingest`, `aidememo sync pull`, `aidememo sync status` |
-| SSOT replica | `aidememo replica pull`, `aidememo replica status`, `aidememo replica get`, `aidememo replica outbox`, `aidememo replica publish`, `aidememo replica reset` |
+| Sync | `aidememo sync ingest`, `aidememo sync push`, `aidememo sync pull`, `aidememo sync status` |
 | Config | `aidememo config list`, `aidememo config get`, `aidememo config set` |
 | Model cache | `aidememo model list`, `aidememo model status`, `aidememo model download` |
 | Ranking adapter | `aidememo adapt train`, `aidememo adapt status`, `aidememo adapt eval` |
@@ -91,7 +90,8 @@ python3 scripts/docs-site-e2e.py
 | Workflows | `aidememo workflow start` |
 | Profile artifacts | `aidememo profile export` |
 | Auth | `aidememo auth generate`, `aidememo auth login`, `aidememo auth logout`, `aidememo auth list` |
-| PostgreSQL operations | `aidememo postgres backup-create`, `aidememo postgres backup-restore`, `aidememo postgres tenant-export`, `aidememo postgres tenant-delete` |
+| Analytics | `aidememo analytics rebuild`, `aidememo analytics stats`, `aidememo analytics query`, `aidememo analytics report` |
+| Rex terminal | `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
 
 ## MCP tools
 
@@ -134,20 +134,19 @@ python3 scripts/docs-site-e2e.py
 | `aidememo-agent-sdk` | Python composition layer for code-executing agents, including `session_canvas()` and `project_profile()` artifact helpers. |
 | `aidememo-python` | PyO3 native bindings for Python. |
 | `aidememo-napi` | Node.js native bindings. |
-| `aidememo-nif` | Elixir/Erlang NIF bindings. |
-| `aidememo-ffi` | C ABI bindings. |
 | `hermes-aidememo` | Hermes Agent plugin, slash commands, lifecycle hooks, SDK re-exports, and opt-in pending-first capture adapter. |
 | Claude Code plugin | Self-contained MCP definition, three focused skills, and three read-only context hooks under `plugins/claude`. |
+| Rex plugin | Lua command-palette actions, OSC 7577 resume trust rules, and OSC 7501 event listeners under `plugins/rex`. |
 | Agent skill installers | Profile-aware installs for Claude (`CLAUDE_CONFIG_DIR`), Hermes (`HERMES_HOME`), and pi (`PI_CODING_AGENT_DIR`); pi intentionally uses CLI rather than MCP. |
 
 See [`Coding Agent Setup`](CODING_AGENTS.md) for the supported agent matrix and
 verified installation paths.
 
-The native Python, Node, Elixir, and C bindings use the same backend selector
-as the CLI. Default builds include the local SQLite backend; build with Cargo
-`redb` when you need to open a redb store. The Python composition SDK exposes
-the same values through `Memory.open(storage_backend=...)` and forwards them to
-both the `aidememo-python` fast path and the CLI fallback.
+The native Python and Node bindings use the same backend selector as the CLI.
+Default builds include the local SQLite backend (`sqlite` or `libsqlite`). The
+Python composition SDK exposes the same values through
+`Memory.open(storage_backend=...)` and forwards them to both the
+`aidememo-python` fast path and the CLI fallback.
 
 ## Gate contract
 
@@ -162,8 +161,9 @@ both the `aidememo-python` fast path and the CLI fallback.
    implementation-derived numbers.
 4. The Docusaurus sidebar must include this page, and public-facing docs/source
    strings must not contain known stale lowercase product wording.
-5. Public storage positioning must continue to describe SQLite as the default
-   backend and redb as the optional Cargo-feature backend.
+5. Public storage positioning must continue to describe SQLite as the
+   canonical local backend (`sqlite` / `libsqlite`), and public CLI/docs
+   coverage must include the Rex 4-tier topology and cluster commands.
 6. Onboarding docs must keep the installer, checkout path, and deterministic
    `query --bm25-only` quickstart aligned with the CLI.
 7. Community files must keep contributor, security, issue, and PR templates

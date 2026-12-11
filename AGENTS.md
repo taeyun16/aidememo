@@ -5,26 +5,20 @@ Codex, Cursor, Aider, Jules, and any agent that follows the
 [agents.md](https://agents.md) spec. Claude Code imports this via
 `CLAUDE.md`.
 
-> Working directory: the AideMemo repository root. Edition 2024, Rust 1.95+ (CI/tooling currently validated on Rust 1.96.0).
+> Working directory: the AideMemo repository root. Edition 2024, Rust 1.95+ (CI/tooling currently validated on Rust 1.100.0).
 
 ## What this project is
 
 AideMemo (`aidememo`) ingests a markdown wiki into a structured knowledge graph
-(SQLite by default, redb as an optional Cargo feature, plus BM25 and semantic
+(single-engine SQLite 3.51 WAL store with FTS5 BM25 + JSONB + optional semantic
 vectors) and exposes it to LLM agents via CLI, MCP server, and native bindings
-(Python / Node / Elixir / C).
+(Python / Node).
 
 | Crate | Purpose |
 |---|---|
-| `aidememo-domain` | Portable server/SSOT identities, commands, receipts, revisions, change feed, artifacts, typed handoff state machine, and conformance fixture |
-| `aidememo-service` | Authenticated command orchestration and canonical request fingerprinting |
-| `aidememo-store-local` | Separate single-node SQLite command ledger for the future server mode; does not replace the embedded core store |
-| `aidememo-server` | Authenticated single-node HTTP resource command, exact-read, change-feed, bootstrap, and health boundary |
-| `aidememo-client` | Authenticated SSOT HTTP transport plus a separate SQLite exact-read replica and durable project cursor |
-| `aidememo-artifacts` | Separate immutable-body layer with local SQLite/path storage plus an optional S3/R2/MinIO direct-transfer adapter; CAS publication and durable exact-generation garbage collection |
-| `aidememo-core` | SQLite default store, optional redb store, ingest, search, traverse, lint, validity windows |
-| `aidememo-cli` | `aidememo` binary (CLI + stdio/HTTP MCP) |
-| `aidememo-napi`, `aidememo-python`, `aidememo-nif`, `aidememo-ffi` | language bindings (full API; SQLite default, optional `redb` Cargo feature) |
+| `aidememo-core` | SQLite WAL store, ingest, FTS5 BM25 + semantic search, traverse, lint, validity windows |
+| `aidememo-cli` | `aidememo` binary (CLI + stdio/HTTP MCP + Rex 4-tier topology adapter) |
+| `aidememo-napi`, `aidememo-python` | Node.js and Python in-process native bindings |
 
 ## Setup commands
 
@@ -33,23 +27,12 @@ mise install                                      # sync local tool versions wit
 cargo check -p aidememo-core -p aidememo-cli       # fast verify
 cargo build -p aidememo-cli                   # debug binary at target/debug/aidememo
 cargo build -p aidememo-cli --release         # release binary
-cargo check -p aidememo-python
-cargo check -p aidememo-napi
-cargo check -p aidememo-nif
-cargo check -p aidememo-ffi
-cargo test -p aidememo-core --no-default-features --features sqlite
-cargo check -p aidememo-core --no-default-features --features redb
-cargo check -p aidememo-cli --features s3
-cargo test -p aidememo-core --features semantic
-cargo test -p aidememo-cli --bin aidememo
-cargo test -p aidememo-domain -p aidememo-service -p aidememo-store-local -p aidememo-server -p aidememo-client -p aidememo-artifacts
-cargo test -p aidememo-artifacts --features s3
-cargo test -p aidememo-server --features s3
-./scripts/artifact-s3-minio-conformance.sh  # opt-in real presigned lifecycle against disposable local MinIO
+cargo check -p aidememo-python -p aidememo-napi
+cargo test --locked -p aidememo-core --features semantic
+cargo test --locked -p aidememo-cli --bin aidememo --tests
 ./scripts/ci-local.sh lint
 ./scripts/ci-local.sh demo               # first-run workflow memory smoke
 ./scripts/ci-local.sh test
-mise run changelog-release-check         # verify CHANGELOG.md is cut for current workspace version
 ./scripts/release-preflight.sh           # full local release gate; includes changelog + registry checks
 # Tests that download a HuggingFace embedding model are #[ignore]'d
 # (CI skips them — first run hits HF lock races). Run locally for the
@@ -79,7 +62,7 @@ Useful debug spans (turn on with `RUST_LOG=aidememo_core=debug`):
   you'll see `embed_provider loaded ms=…` (model load on first call,
   near-zero after) and per-phase events `bm25` / `query_embed` /
   `hnsw_lookup`.
-- `StoreKind::open` / backend `open` — directory create + backend schema init.
+- `AideMemo::open` / `SqliteStore::open` — directory create + SQLite WAL schema init.
 
 The legacy `AIDEMEMO_SEARCH_PROFILE=1` and `AIDEMEMO_LINT_PROFILE=1` env vars
 still work as a self-contained `eprintln` dump for users who'd
@@ -95,9 +78,6 @@ aidememo init --agent claude --agent-force <wiki-root>   overwrite existing agen
 aidememo --store <PATH> mcp-install --target codex       pin the resolved store in Codex MCP config
          [--source-id ID] [--codex-home PATH --actor-id ID]...
                                                           install isolated Codex profiles with source scope + writer provenance
-aidememo --store <PATH> mcp-install --target codex --codex-home PATH
-         --source-id ID --remote-profile PROFILE          verify bearer identity and pin one connected
-                                                          remote handoff route to one Codex account
 ```
 
 ### Read / search
@@ -110,8 +90,7 @@ aidememo search <query> [-l N] [--current] [--bm25-only] [--hybrid] [--source-id
                                                    --bm25-only = deterministic
                                                    no-model fast path. --hybrid = force semantic
                                                    retrieval on every query. --include-archive = also search the
-                                                   backend-specific cold tier (`<store>.cold.redb`
-                                                   or `<store>.cold.sqlite`) and merge any
+                                                   cold tier (`<store>.cold.sqlite`) and merge any
                                                    matches in. --via = dispatch via running
                                                    `aidememo mcp-serve` daemon (warm model, ~5-50 ms)
                                                    --source-id scopes retrieval to one source /
@@ -143,8 +122,7 @@ aidememo fact delete <ID> [--source-id ID]                source-checked destruc
 aidememo fact feedback <ID> [--helpful] [--source-id ID]  source-checked direct feedback
 aidememo fact supersede <OLD_ID> <NEW_ID> [--source-id ID] validity-window invalidate
 aidememo fact pin|unpin <ID> [--source-id ID]             source-checked always-loaded tier
-aidememo fact archive --ids <ID,…> [--source-id ID]       move to backend-specific cold tier
-                                                   (`<store>.cold.redb` or `<store>.cold.sqlite`;
+aidememo fact archive --ids <ID,…> [--source-id ID]       move to cold tier (`<store>.cold.sqlite`;
                                                    preserves FactId)
 aidememo fact archive --older-than 30d [--type note] [--source-id ID]
                                                    bulk move by age (+ optional type/source filter)
@@ -235,14 +213,7 @@ aidememo agent add|list|show|remove                friendly account/runtime prof
 aidememo installation add|list|show|remove         credential-free Codex/Claude runtime profiles.
 aidememo handoff send AGENT [SESSION]              infer destination metadata and dispatch the session.
 aidememo handoff inbox|accept|return|outbox|show|status
-                                            receiver/sender round trip with result fact link;
-aidememo handoff --remote-profile PROFILE ...
-                                            authenticated connected round trip through one
-                                            remote SSOT project; actor comes from bearer binding.
-aidememo replica pull --remote-profile PROFILE [--replica-path PATH]
-                                            bootstrap/catch up the separate exact-read cache.
-aidememo replica status|get                  network-free cached canonical reads/status.
-aidememo replica reset --force               explicit scope/epoch cache reset.
+                                            receiver/sender round trip with result fact link.
 aidememo handoff run AGENT [HANDOFF_ID]             execute oldest pending external-worker assignment;
                                             not a message queue, auto-retry, or task-success proof.
 aidememo workflow start <TITLE> [--body-file issue.md] [--source github:org/repo#123]
@@ -382,67 +353,53 @@ to the daemon over HTTP (no `--via` needed). Measured warm:
 | `aidememo search redis --hybrid` (HNSW via daemon) | ~45 ms |
 | `aidememo search redis` (no daemon, fresh CLI)   | ~70-300 ms |
 
-Set `AIDEMEMO_NO_DAEMON=1` to bypass discovery for one invocation. Note:
-for optional redb stores, an in-process `aidememo` cannot open the store while
-the daemon holds it because redb is single-writer. For SQLite stores, bypassing
-is mainly useful when you explicitly want a fresh process instead of the warm
-daemon path.
+Set `AIDEMEMO_NO_DAEMON=1` to bypass discovery for one invocation when you
+explicitly want a fresh process instead of the warm daemon path.
 
 ## Code map
 
 ```
-crates/aidememo-domain/src/
-  identity.rs   tenant/project/actor scope, membership, revisions
-  command.rs    envelope, authorization guard, receipt, audit
-  change.rs     ordered project change feed + tombstones
-  storage.rs    portable CommandStore + indexed HandoffStore adapter contracts
-  handoff.rs    typed session/fact records, claim/return invariants, mailbox pages
-  conformance.rs backend-neutral idempotency/CAS/epoch fixture
-
-crates/aidememo-service/src/lib.rs
-  authenticated orchestration + canonical command fingerprint
-
-crates/aidememo-store-local/src/lib.rs
-  separate SQLite receipt/revision/change/audit ledger + transactional handoff index
-
-crates/aidememo-server/src/
-  lib.rs        authenticated resource command, exact-read, change-feed, and health routes
-  main.rs       retry-safe identity bootstrap and loopback-first server process
-  product.rs    typed session/fact/handoff send, mailbox, accept, return, and status routes
-
-crates/aidememo-client/src/lib.rs
-  authenticated HTTP identity/change/resource transport + isolated SQLite exact-read replica
-
-crates/aidememo-artifacts/src/lib.rs
-  local reserve/upload/publish/abort lifecycle + immutable generation bodies
-crates/aidememo-artifacts/src/s3.rs
-  feature-gated conditional PUT grants + trusted HEAD/exact GET/delete adapter
-
 crates/aidememo-core/src/
-  lib.rs        AideMemo public API (re-exports)
-  sqlite_store.rs SQLite CRUD (default backend)
-  store.rs      redb CRUD (optional backend; entity/fact/relation/alias index)
-  graph.rs      traverse / path_find
-  search.rs     BM25 + semantic hybrid (current_only filter, time windows)
-  ingest.rs     markdown → entity/fact/relation parser (frontmatter dates)
-  privacy.rs    optional write-time privacy guard (local OPF sidecar + secret prefilter)
-  types.rs      EntityType (Custom variant), FactRecord (superseded_at/by),
-                QueryOpts (current_only), …
-  config.rs     Config { store, model, search, privacy, lint, projects, default_project }
-  error.rs      AideMemoError + Result<T>
-  lint.rs       graph health checks
-  migrate.rs    schema migrations
+  lib.rs              AideMemo public API (re-exports)
+  sqlite_store/       SQLite 3.51 WAL store, FTS5 BM25, JSONB analytics, migrations
+  graph.rs            traverse / path_find
+  search/             FTS5 BM25 + semantic hybrid, embedding providers, HNSW, rerank
+  extract/            heuristic/LLM candidates, relation extraction, structured slots
+  ingest.rs           markdown → entity/fact/relation parser (frontmatter dates)
+  privacy.rs          optional write-time privacy guard (local OPF sidecar + secret prefilter)
+  sync/               JSONL export/import, backup/restore, branch push/merge
+  types.rs            EntityType (Custom variant), FactRecord (superseded_at/by),
+                      QueryOpts (current_only), …
+  config.rs           Config { store, model, search, lint, rerank, extract, privacy, lifecycle, rex, … }
+  error.rs            AideMemoError + Result<T>
+  lint.rs             graph health checks
+  adapt.rs            domain feedback ranking adapter
+  workflow.rs         tracked session + workflow start helpers
 
 crates/aidememo-cli/src/
-  main.rs            command dispatch
-  cmd/remote_handoff.rs named authenticated CLI profiles + typed server round trip
-  cmd/replica.rs     remote bootstrap/pull and network-free exact cache status/get/reset
-  output.rs          Format::{Table, Json} renderers + format_query_result
-  cmd/mod.rs         bpaf top-level + per-command parsers (--project / --json)
-  cmd/{init,watch,model,feedback,adapt,doctor,recent,edit,graph,project}.rs
-  cmd/mcp_tools.rs   shared MCP JSON-RPC types + 29-tool dispatch
-  cmd/mcp_stdio.rs   `aidememo mcp` (stdio)
-  cmd/mcp_serve.rs   `aidememo mcp-serve` (HTTP + SSE)
+  main.rs             command dispatch
+  output.rs           Format::{Table, Json} renderers + format_query_result
+  rex_tty.rs          Rex terminal detection + OSC 7501/7577 helpers
+  cmd/
+    mod.rs            bpaf top-level + Command enum
+    parsers/          bpaf subcommand parsers (--project / --json)
+    mcp/
+      mcp_tools/      shared MCP JSON-RPC types + 29-tool dispatch (`schemas.json`)
+      mcp_stdio.rs    `aidememo mcp` (stdio)
+      mcp_serve.rs    `aidememo mcp-serve` (HTTP + SSE)
+      mcp_install.rs  target agent MCP installer
+    memory/           analytics, edit, feedback, graph, project, recent
+    ops/              bench, daemon, memprobe, model, sharing, watch
+    setup/            adapt, completions, doctor, init, installation, rex_bootstrap, skill
+    workflow/
+      handoff.rs      handoff send/inbox/accept/return/board/run
+      pending/        pending review queue
+      rex/            4-tier Rex topology, cluster, and Lua setup (`rex` subcommands)
+      worker_lane/    external agent runner
+  dispatch/           runtime handlers for CLI commands
+
+crates/aidememo-python/  PyO3 Python bindings (`aidememo_python`)
+crates/aidememo-napi/    napi-rs Node.js bindings (`aidememo-napi`)
 ```
 
 ## House rules
@@ -461,17 +418,14 @@ crates/aidememo-cli/src/
 
 ### Storage backends / aidememo-core
 
-- `AideMemo` wraps `Arc<RwLock<StoreKind>>`; `StoreKind` dispatches to SQLite
-  by default or redb when the `redb` Cargo feature and `store.backend = "redb"`
-  are selected.
+- `AideMemo` wraps `Arc<RwLock<SqliteStore>>`; SQLite 3.51 WAL (`"sqlite"`, or
+  `"libsqlite"` alias) is the single embedded storage engine.
 - `AideMemo::ingest` is `&self` (uses interior mutability via the RwLock).
   This makes `Arc<AideMemo>` callable from bindings.
-- Only `StoreKind::open(path, config)` exists at the public dispatch layer — no
-  `new` / `get_or_create`.
-- In the redb implementation, read txn and write txn cannot be nested. Drop the
-  txn before opening another.
-- All persisted records are JSON (not bincode), so adding `#[serde(default)]`
-  fields to types is fully backward-compatible — no migration needed.
+- Only `AideMemo::open(path, config)` / `SqliteStore::open(path, config)` exist
+  at the open layer — no `new` / `get_or_create`.
+- All persisted records are JSON/JSONB, so adding `#[serde(default)]`
+  fields to types is backward-compatible.
 - `EntityType::Custom(String)` and `FactRecord.superseded_at/by` rely on this.
 
 ### Errors / lints
@@ -481,98 +435,51 @@ crates/aidememo-cli/src/
 - `Config.store.path` is a `String` — convert with `PathBuf::from(&…)`.
   `Config::default_store_path()` and `Config::project_path()` already
   expand `~/`.
-- Keep store suffixes aligned with the selected backend (`.sqlite` for
-  SQLite / `libsqlite`, `.redb` for redb). The engine does not require it, but
-  `aidememo doctor` warns on mismatches because they hide which persistence
-  layer owns the file.
+- Keep store suffixes aligned with SQLite (`.sqlite`). The engine does not
+  require it, but `aidememo doctor` warns on mismatches.
 - Time helpers: `parse_iso_to_epoch_ms` (YYYY-MM-DD or RFC3339),
   `parse_duration_to_ms` (`30d`, `12h`, `4w`, `1y`).
 
-### Server / SSOT foundations
+### Rex topology & cluster
 
-- `aidememo-domain` must remain free of database, filesystem, network, model,
-  and async-runtime dependencies.
-- Every canonical lookup uses `ProjectScope { tenant_id, project_id }`;
-  `source_id` and actor aliases are not tenant credentials.
-- `aidememo-service` computes the command fingerprint from canonical project,
-  revision precondition, operation, payload, resource coordinate, and change
-  kind. `command_id` is the receipt lookup key and is excluded from its own
-  fingerprint.
-- `aidememo-store-local` uses a separate SQLite database and must not migrate or
-  reinterpret the current embedded `aidememo-core` file format.
-- `aidememo-server` derives tenant and actor identity only from a persisted
-  SHA-256 bearer-token binding, reloads active membership for every request,
-  and exposes `resource.put` / `resource.delete` only for `custom.*` extension
-  kinds, exact resource reads, an atomic bounded snapshot, revision-pinned
-  materialized changes, the ordered metadata feed, and bounded typed
-  product routes. Generic exact reads, snapshots, and change feeds expose
-  handoffs and immutable `handoff_context` packets only to their authenticated
-  sender or receiver. Reserved product kinds such as `fact`, `session`,
-  `handoff_context`, and `handoff` are writable only through typed APIs; the raw
-  endpoint must not bypass their invariants. The first typed slice supports session create,
-  session-attached fact create, participant-scoped context creation, and handoff
-  send/indexed inbox/outbox/accept/return/status plus bearer-bound identity inspection. Mailbox actor identity is
-  always derived from authentication. Named CLI and installed stdio MCP profiles
-  support the connected handoff round trip; the server does not yet provide
-  heartbeat, search, HTTP MCP gateway profiles, retrieval indexing, multipart
-  artifact transfer, or live-provider conformance. Its local and feature-gated
-  S3 artifact routes are authenticated and enforce bounded grants, trusted
-  observation, CAS publication, durable read retention, and exact-generation GC.
-- `aidememo-client` uses `<store>.replica.sqlite` as a separate exact-read
-  cache. It bootstraps from one atomic current-state snapshot, validates
-  scope/epoch/actor, applies revision-pinned change batches and cursor advancement in
-  one transaction, keeps tombstones, and requires explicit reset after history
-  replacement or actor changes. Actor-projected batches may contain no visible
-  entries while still advancing their scanned cursor. The first snapshot is
-  bounded to 10,000 resources. It must not open, migrate, or reinterpret the
-  embedded `aidememo-core` store.
-- `aidememo-artifacts` keeps its SQLite path catalog and immutable `objects/`
-  bodies under a separate root. Publication requires the current path token,
-  a live reservation, and a trusted body observation; local publication also
-  requires server-observed SHA-256. Logical paths never
-  become filesystem paths. Replacement, abort, and expired reservations enqueue
-  unreachable generations for a leased, retrying, idempotent GC pass. The 64 MiB
-  direct-upload limit is a bounded local profile; the feature-gated hosted path
-  currently uses a portable 5 GB single-`PUT` bound. With the `s3` feature it can
-  sign conditional single-`PUT` and exact
-  retained GET capabilities and perform trusted HEAD/read/delete operations for
-  AWS S3, R2, or MinIO. The `aidememo-server/s3` feature connects it to authenticated
-  upload/download grants, trusted publication, durable read retention, and exact-generation
-  GC. A reproducible opt-in harness passes the same presigned lifecycle against
-  a disposable local MinIO process; managed R2/AWS conformance and multipart
-  transfer remain open. Each catalog
-  is durably pinned to the exact local layout or credential-free digest of its
-  S3 bucket/prefix/endpoint/region/addressing configuration, and startup rejects
-  accidental backend reuse.
-- Typed handoff return must match the canonical session, inherited `source_id`,
-  authenticated receiving actor, active `claim_id`, and result fact. The
-  receiver must be an active writable project member.
-- Remote handoff context is an immutable typed `handoff_context` resource, not
-  a project-wide fact. It must match the exact handoff/session/source/sender/
-  receiver route, stay sender/receiver-visible in every generic read surface,
-  and materialize into the receiver's selected embedded store before accept.
-- Connected remote accept/return derives deterministic claim/command IDs and
-  recovers only an exact already-applied transition. A fresh `send` invocation
-  still creates a new assignment; inspect outbox after an uncertain response
-  until a client operation key or offline outbox exists.
-- Every new canonical adapter must pass `aidememo_domain::conformance::run`.
-- The six foundation crates remain `publish = false` until a server-facing
-  public API and dependency release order are approved.
+AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
+(**Host → Session → Tab → Pane**) using `REX_BLOCK` for live pane scoping:
+
+- `aidememo rex setup [--force]` — host bootstrap: installs `~/.config/rex/aidememo.lua`
+  (8 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
+  promotes default `store.path` to `~/.aidememo/store.sqlite` with
+  `store.lock_retry_ms = 5000`, installs skills/MCP (`claude mcp add -s user`),
+  and registers `SessionStart` hooks (`aidememo rex session-start`).
+- `$REX_BLOCK` scoping — with `rex.tab_isolation = true` (default), `REX_BLOCK`
+  resolves `host_id::window_id` in `~/.aidememo/rex-sessions.json` so writes bind
+  to the active tab's primary namespace (`rex-tab:<window_id>`) while reads
+  merge any linked tab/session/group namespaces via `|`.
+- Topology commands:
+  - `aidememo rex sessions` / `aidememo rex tabs [--session S]` — inspect Rex
+    sessions and tabs with bound `source_id`, `linked_sources`, and `session_history`.
+  - `aidememo rex move-tab [TAB] --to SESSION` — move a tab across Rex sessions
+    without breaking memory continuity or `source_id`.
+  - `aidememo rex link [TARGET_TAB | --session S | --group G]` / `unlink` —
+    symmetrically share read visibility across tabs, sessions, or groups.
+- Multi-host cluster commands:
+  - `aidememo rex hosts [--probe]` — inspect known hosts or probe CPU load, free
+    RAM, reachability, and active panes for `--rex-host auto` offloading.
+  - `aidememo rex promote [--port P] [--rex-host H]` — start authenticated
+    `mcp-serve` and generate a bearer token for Primary mode.
+  - `aidememo rex join [--rex-host H --port P --tunnel] --token-file PATH` —
+    join a Primary host (optionally via Rex SSH tunnel) as a Client.
+  - `aidememo rex sync` / `aidememo rex leave` — pull incremental updates from
+    the configured Primary or reset `rex.role` back to `local`.
 
 ## MCP integration
 
 `aidememo` ships two MCP transports backed by the same tool dispatch
-(`cmd/mcp_tools.rs`):
+(`cmd/mcp/mcp_tools/`):
 
 | Subcommand | Transport | When to use |
 |---|---|---|
 | `aidememo mcp` | stdio (newline-delimited JSON-RPC) | local agents (Claude Code, Codex CLI) |
 | `aidememo mcp-serve --port 3000` | HTTP POST `/mcp` + SSE `/sse` | browser/remote clients |
-
-`aidememo mcp --remote-profile NAME` keeps normal memory tools on the pinned
-embedded store while routing handoff dispatch/inbox/accept/return through the
-authenticated remote SSOT. Prefer `mcp-install --remote-profile NAME`, which
-verifies and installs the bearer-bound actor instead of trusting an alias.
 
 **Tool surface — 7 core, then standard, then advanced.** Agent prompts
 should lead with the core 7; the rest are there when needed.
@@ -609,7 +516,7 @@ should lead with the core 7; the rest are there when needed.
 | `aidememo_fact_add_many` | Bulk fact insert in one transaction. |
 | `aidememo_fact_supersede` | Mark an old fact replaced by a new one (validity-window invalidate). |
 | `aidememo_fact_edit` | Patch fact content (append/prepend/find+replace/content). |
-| `aidememo_fact_archive` | Move facts to cold-tier (`<store>.cold.redb` for redb, `<store>.cold.sqlite` for SQLite) — hot store shrinks, FactId preserved for `aidememo_fact_get`. Pass `include_archive:true` on `aidememo_search` / `aidememo_query` to merge cold matches back in. |
+| `aidememo_fact_archive` | Move facts to cold-tier (`<store>.cold.sqlite`) — hot store shrinks, FactId preserved for `aidememo_fact_get`. Pass `include_archive:true` on `aidememo_search` / `aidememo_query` to merge cold matches back in. |
 | `aidememo_fact_pin` | Pin / unpin a fact for the always-on tier. |
 | `aidememo_fact_list` | Paginated fact list with filters. |
 | `aidememo_pinned_context` | Just the pinned tier (subset of aidememo_context). |
@@ -619,7 +526,7 @@ should lead with the core 7; the rest are there when needed.
 | `aidememo_extract` | Run heuristic / optional LLM fact extraction over raw text. |
 | `aidememo_feedback` | Record positive / negative feedback on a search hit (training signal). |
 
-Tool schemas live in `cmd/mcp_tools.rs::list_tools()`. The deprecated
+Tool schemas live in `crates/aidememo-cli/src/cmd/mcp/mcp_tools/schemas.json`. The deprecated
 `aidememo_lint` and `aidememo_backlinks` tools were removed in favour of
 `aidememo_doctor` and `aidememo_traverse(direction:"reverse")`.
 
@@ -812,10 +719,8 @@ args = ["--backend", "libsqlite", "mcp"]
 
 ### Multi-agent shared store
 
-SQLite is the default backend and uses `store.lock_retry_ms` as its busy timeout
-for short write collisions. The optional redb backend holds an **exclusive file
-lock per process** and uses the same setting to retry opening the store while
-another process holds that lock. Two ways to handle shared writes:
+SQLite 3.51 WAL is the single local backend and uses `store.lock_retry_ms` as its
+busy timeout for short write collisions. Two ways to handle shared writes:
 
 1. **Single shared `aidememo mcp-serve` instance** (recommended for shared
    writes). Run one HTTP/SSE server, point every agent at the same
@@ -831,20 +736,13 @@ another process holds that lock. Two ways to handle shared writes:
    ```bash
    aidememo config set store.lock_retry_ms 5000   # 5s budget
    ```
-   `lock_retry_ms = 0` (default) preserves the old fail-fast behaviour.
-   Scenario J (`python3 bench/multi-agent/scenario_j_lock_retry_sweep.py`)
-   measures the optional redb backend's serverless lock-retry path as smooth
-   through **4 concurrent local writers** (40/40 persisted, p95 1.28s). At 8
-   writers it still recovered 79/80 writes but p95 rose to 2.99s and one write
-   exhausted the 5s budget, so use the shared daemon when that level of
-   parallelism is normal. `aidememo doctor --json` exposes the same threshold
-   in its `sharing` block. The default SQLite backend's concurrent HTTP write
-   path is covered by `scripts/storage-backend-sqlite-mcp-soak.sh`.
+   `lock_retry_ms = 0` (default) preserves fail-fast behaviour (`aidememo rex setup`
+   sets `5000` automatically). Concurrent HTTP/SQLite MCP writes are covered by
+   `scripts/storage-backend-sqlite-mcp-soak.sh`; `aidememo doctor --json` exposes
+   sharing guidance in its `sharing` block.
 
-Don't try to give multiple agents their own stdio `aidememo mcp` against the
-same optional-redb path — one process owns the redb file lock and the others
-will fail to open or return explicit lock errors. For default SQLite stores,
-HTTP `mcp-serve` is still the simplest shared warm process.
+For heavier multi-agent write concurrency on one store, HTTP `mcp-serve` (or
+`aidememo daemon start`) keeps a single warm process.
 
 ### Hardened mcp-serve
 
@@ -1030,10 +928,10 @@ aidememo sync status --json                   # script-friendly
 The original `aidememo sync <DIR>` markdown-ingest alias moved under
 `aidememo sync ingest <DIR>` to make room for `aidememo sync pull <URL>`.
 
-## Bindings (all four full coverage)
+## Bindings (Python + Node)
 
-Each binding exposes ~22 methods including `current_only` filtering and
-`fact_supersede`:
+Both native bindings expose the core surface including `current_only` filtering
+and `fact_supersede`:
 
 ```python
 # Python
@@ -1051,29 +949,12 @@ const hits = JSON.parse(g.search('redis', { limit: 5, currentOnly: true }));
 g.factSupersede(oldId, newId);
 ```
 
-```elixir
-# Elixir
-g = AideMemoNif.open!("./_meta/wiki.sqlite")
-ctx = AideMemoNif.query(g, "Redis", current_only: true)
-:ok = AideMemoNif.fact_supersede(g, old_id, new_id)
-AideMemoNif.branch_push(g, "candidate-b", "./shared")
-AideMemoNif.branch_merge(g, "./shared", branch: "candidate-b")
-```
-
-```c
-/* C */
-char* json = aidememo_query(g, "Redis", 5, 2, 5, /* current_only */ true);
-aidememo_fact_supersede(g, old_id, new_id);
-aidememo_free_string(json);
-```
-
 ## Common errors → fixes
 
 | Error | Fix |
 |---|---|
 | `bpaf usage BUG: all positional and command items…` | Move positional fields rightmost; sync `construct!` order |
 | `bpaf: no rules expected ':' in macro` | `construct!` doesn't support `field: var`; rename var to match field |
-| `Cannot start a read transaction inside a read transaction` | Drop the outer txn before starting the next |
 | `cannot find type AideMemoError / AideMemo` | Use `aidememo_core::AideMemoError` etc. |
 | `method not found: normalized_similarity` | Use `strsim::jaro_winkler(a, b)` |
 | `borrow of moved value` on `config.search.…` | Extract scalar fields into locals before the closure |
@@ -1082,12 +963,10 @@ aidememo_free_string(json);
 ## Testing
 
 - Unit tests live next to source (`#[cfg(test)] mod tests`).
-- Integration tests under `tests/` (workspace) and `crates/*/tests/`.
-- Each binding has a smoke test:
+- Integration tests under `crates/*/tests/`.
+- Native binding smoke tests:
   - `crates/aidememo-python/tests/smoke.py` (run after `maturin build` + `pip install`)
   - `crates/aidememo-napi/tests/smoke.js` (run after `npm run build`)
-  - `crates/aidememo-nif/test/aidememo_nif_test.exs` (run via `mix test`)
-  - `crates/aidememo-ffi/example/smoke.c` (compile against `libaidememo_ffi.a`)
 - Run `cargo test -p aidememo-core --features semantic && cargo test -p aidememo-cli --bin aidememo`
   before opening a PR.
 
@@ -1096,15 +975,3 @@ aidememo_free_string(json);
 - `aidememo-skill/SKILL.md` — Claude Code skill format
 - `aidememo-skill/REFERENCE.md` — full API reference
 - `README.md` — user-facing quick start
-
-### Inline TODO markers
-
-Roadmap gaps that touch live code carry a `TODO(phaseN):` marker so they
-surface where the gap actually lives. List them with:
-
-```bash
-grep -rn "TODO(phase" crates/
-```
-
-Currently flagged: phase6 (S3 transport is a local-fs mirror — see
-`aidememo-core/src/s3.rs`).

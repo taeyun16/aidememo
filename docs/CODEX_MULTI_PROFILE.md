@@ -107,8 +107,7 @@ Two local Codex profiles can usually share the default SQLite store directly. Ai
 uses WAL mode, starts write transactions with `BEGIN IMMEDIATE`, and combines a short
 SQLite busy timeout with jittered application retries up to `store.lock_retry_ms`.
 
-For heavier parallel writes, or when using the optional redb backend, run one HTTP MCP
-server and point both profiles at it:
+For heavier parallel writes, run one HTTP MCP server and point both profiles at it:
 
 ```bash
 AIDEMEMO_SOURCE_ID=project:aidememo \

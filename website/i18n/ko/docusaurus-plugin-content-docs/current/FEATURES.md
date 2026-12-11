@@ -42,7 +42,6 @@ python3 scripts/docs-site-e2e.py
 | `aidememo stats` | 저장소 통계 표시 |
 | `aidememo ingest` | Markdown 파일을 저장소로 ingest |
 | `aidememo sync` | 로컬 Markdown을 증분 ingest하거나 MCP 서버에서 원격 delta 가져오기 |
-| `aidememo replica` | 별도 인증 SSOT exact-read cache bootstrap, 상태 확인, 읽기, 원격 send outbox 확인·재전송, 명시적 reset |
 | `aidememo config` | 로컬 설정 조회와 변경 |
 | `aidememo model` | 로컬 임베딩 모델 캐시 상태 확인과 관리 |
 | `aidememo feedback` | 순위 조정을 위한 검색 결과 feedback 기록 |
@@ -63,8 +62,9 @@ python3 scripts/docs-site-e2e.py
 | `aidememo auto-relate` | semantic 유사도에서 관련 엔티티 간선 탐색 |
 | `aidememo overview` | 익숙하지 않은 저장소의 첫 인상 snapshot 생성 |
 | `aidememo consolidate` | 생명주기 관리를 위해 팩트 중복 제거, 만료, GAC clustering |
+| `aidememo analytics` | 로컬 SQLite JSONB 팩트 분석 쿼리 |
 | `aidememo auth` | HTTP MCP bearer-token credential 생성, 저장, 목록, 삭제 |
-|| `aidememo postgres` | PostgreSQL 전용 논리적 백업, 복원, 테넌트 내보내기 및 테넌트 삭제 작업 |
+| `aidememo rex` | 4-티어 Rex 터미널 토폴로지, 탭 격리, 클러스터 동기화, 호스트·에이전트 부트스트랩 관리 |
 
 ## CLI 하위 명령
 
@@ -77,10 +77,7 @@ python3 scripts/docs-site-e2e.py
 | 에이전트 skill | `aidememo skill check`, `aidememo skill install` |
 | 백업과 복원 | `aidememo backup create`, `aidememo backup restore` |
 | 브랜치 로그 | `aidememo branch push`, `aidememo branch merge` |
-| 동기화 | `aidememo sync ingest`, `aidememo sync pull`, `aidememo sync status` |
-| SSOT replica | `aidememo replica pull`, `aidememo replica status`, `aidememo replica get`, `aidememo replica outbox`, `aidememo replica publish`, `aidememo replica reset` |
-
-원격 전송 복구는 `aidememo replica outbox`로 대기 작업을 확인하고 `aidememo replica publish`로 명시적으로 재전송합니다.
+| 동기화 | `aidememo sync ingest`, `aidememo sync push`, `aidememo sync pull`, `aidememo sync status` |
 | 설정 | `aidememo config list`, `aidememo config get`, `aidememo config set` |
 | 모델 캐시 | `aidememo model list`, `aidememo model status`, `aidememo model download` |
 | 순위 adapter | `aidememo adapt train`, `aidememo adapt status`, `aidememo adapt eval` |
@@ -93,7 +90,8 @@ python3 scripts/docs-site-e2e.py
 | 워크플로 | `aidememo workflow start` |
 | 프로필 아티팩트 | `aidememo profile export` |
 | 인증 | `aidememo auth generate`, `aidememo auth login`, `aidememo auth logout`, `aidememo auth list` |
-|| PostgreSQL 작업 | `aidememo postgres backup-create`, `aidememo postgres backup-restore`, `aidememo postgres tenant-export`, `aidememo postgres tenant-delete` |
+| 분석 | `aidememo analytics rebuild`, `aidememo analytics stats`, `aidememo analytics query`, `aidememo analytics report` |
+| Rex 터미널 | `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
 
 ## MCP 도구
 
@@ -136,19 +134,17 @@ python3 scripts/docs-site-e2e.py
 | `aidememo-agent-sdk` | 코드 실행 에이전트를 위한 Python composition 계층, `session_canvas()`와 `project_profile()` 아티팩트 helper 포함 |
 | `aidememo-python` | Python용 PyO3 네이티브 바인딩 |
 | `aidememo-napi` | Node.js 네이티브 바인딩 |
-| `aidememo-nif` | Elixir/Erlang NIF 바인딩 |
-| `aidememo-ffi` | C ABI 바인딩 |
 | `hermes-aidememo` | Hermes Agent plugin, slash command, lifecycle hook, SDK re-export, 선택형 pending-first 캡처 adapter |
 | Claude Code 플러그인 | `plugins/claude` 아래의 자체 완결형 MCP 정의, 기능별 스킬 세 개, 읽기 전용 컨텍스트 훅 세 개 |
+| Rex 플러그인 | `plugins/rex` 아래의 Lua 명령 팔레트 액션, OSC 7577 재개 신뢰 규칙, OSC 7501 이벤트 리스너 |
 | Agent skill 설치기 | Claude(`CLAUDE_CONFIG_DIR`), Hermes(`HERMES_HOME`), pi(`PI_CODING_AGENT_DIR`) 프로필을 인식합니다. pi는 의도적으로 MCP 대신 CLI를 사용합니다. |
 
 지원 에이전트 표와 검증된 설치 경로는
 [`코딩 에이전트 설치`](CODING_AGENTS.md)를 참고하세요.
 
-네이티브 Python, Node, Elixir, C 바인딩은 CLI와 같은 백엔드 선택자를
-사용합니다. 기본 빌드는 로컬 SQLite 백엔드를 포함하며 redb 저장소를 열어야
-할 때는 Cargo `redb`로 빌드합니다. Python composition SDK는
-`Memory.open(storage_backend=...)`으로 같은 값을 제공하고
+네이티브 Python, Node 바인딩은 CLI와 같은 백엔드 선택자를 사용합니다. 기본
+빌드는 로컬 SQLite 백엔드(`sqlite` 또는 `libsqlite`)를 포함합니다. Python
+composition SDK는 `Memory.open(storage_backend=...)`으로 같은 값을 제공하고
 `aidememo-python` fast path와 CLI 폴백 모두에 전달합니다.
 
 ## 게이트 계약
@@ -163,8 +159,9 @@ python3 scripts/docs-site-e2e.py
    같은 공개 수치가 구현에서 계산한 값과 일치해야 합니다.
 4. Docusaurus 사이드바가 이 페이지를 포함하고 공개 문서와 소스 문자열에
    알려진 오래된 소문자 제품 표기가 없어야 합니다.
-5. 공개 저장소 설명은 SQLite를 기본 백엔드, redb를 선택형 Cargo 기능
-   백엔드로 유지해야 합니다.
+5. 공개 저장소 설명은 SQLite(`sqlite` / `libsqlite`)를 정본 로컬 백엔드로
+   유지하고, 공개 CLI/문서 범위에는 Rex 4-티어 토폴로지와 클러스터 명령이
+   포함되어야 합니다.
 6. 온보딩 문서는 설치기, 체크아웃 경로, 결정적 `query --bm25-only` 빠른
    시작을 CLI와 일치시켜야 합니다.
 7. 기여자, 보안, 이슈, PR 템플릿이 구현된 CLI 표면과 일치해야 합니다.

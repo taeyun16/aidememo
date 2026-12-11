@@ -1,13 +1,14 @@
 ---
 title: What is AideMemo?
-description: A user-facing overview of AideMemo and when to use it.
+description: A user-facing overview of AideMemo as the local-first memory layer for Rex and coding agents.
 ---
 
 # What is AideMemo?
 
-AideMemo is a local memory layer for coding agents and developer tools. It stores
-facts, decisions, lessons, and errors in a single local database, then exposes
-that memory through a CLI, MCP tools, the agent SDK, and native bindings.
+AideMemo is a local-first memory layer for [Rex](REX.md) and coding agents. It
+stores facts, decisions, lessons, and errors in a single embedded SQLite 3.51 WAL
+database, then exposes that memory through a CLI, MCP tools, the agent SDK, and
+native bindings.
 
 The default memory path covers capture, typed writes, BM25-first search, and MCP
 or agent SDK reads. It runs locally without an external LLM call. Remote
@@ -21,7 +22,9 @@ memory keeps durable context available to connected agents. Handoff deliberately
 moves one tracked task to a named worker with a `focus`, a `done_when`
 condition, and a result linked back to the same session.
 
-For the system map, read [`Architecture`](ARCHITECTURE.md). To run one durable
+For the system map, read [`Architecture`](ARCHITECTURE.md). To use AideMemo inside
+the Rex terminal multiplexer with tab-scoped memory and zero-config bootstrap,
+read [`Rex Memory Layer`](REX.md). To run one durable
 store across multiple agents, read [`Shared Memory Layer`](SHARED_MEMORY.md).
 To move task ownership, read [`Hand off a tracked task`](HANDOFF.md).
 For the validated scorecard, read [`Evidence`](EVIDENCE.md). For the per-turn
@@ -35,6 +38,7 @@ tool choice guide, read [`Agent Workflows`](AGENT_WORKFLOWS.md).
 | Search prior context | `aidememo search` and `aidememo query` |
 | Start work from a sparse ticket | `aidememo workflow start` |
 | Share memory across agents | Stable `source_id` / `actor_id` identities and `aidememo mcp-serve` |
+| Isolate Rex tabs and link across sessions | `aidememo rex setup --force` and [`Rex Memory Layer`](REX.md) |
 | Move a tracked task to another coding-agent account | `aidememo handoff send ALIAS` |
 | Give agents tool access | `aidememo mcp` or HTTP MCP |
 | Use memory from code | `aidememo-agent-sdk` |

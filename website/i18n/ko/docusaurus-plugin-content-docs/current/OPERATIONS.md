@@ -16,7 +16,7 @@ LLM일 수 있지만 AideMemo 자체는 로컬 결정적 코드와 선택형 로
 
 | 표면 | 기본 동작 | 외부 LLM 호출? | 로컬 모델 로드? | 선택형 업그레이드 |
 |---|---|---:|---:|---|
-| 저장소 | 로컬 BM25와 그래프 인덱스를 가진 SQLite 파일 | 아니오 | 아니오 | redb 백엔드, S3 백업/브랜치 전송 |
+| 저장소 | 로컬 BM25와 그래프 인덱스를 가진 SQLite 파일 | 아니오 | 아니오 | S3 백업/브랜치 전송 |
 | `fact add` / MCP 쓰기 | 명시적 `fact_type`을 보존하고, 생략 시 결정적 strong-cue 추론 후 나머지는 `note`로 저장 | 아니오 | 아니오 | shadow `fact_type_hint` 로그와 검토된 LFM LoRA 사이드카 |
 | 프라이버시 guard | 설정 전까지 비활성화하며 기본 경로에서 PII 모델을 로드하지 않음 | 아니오 | 아니오 | 저장 전 로컬 OpenAI Privacy Filter 사이드카 |
 | 검색 | BM25를 먼저 확인하고 `search.auto_hybrid=true`가 준비된 semantic 사이드카에서 약한 어휘 검색만 승격 | 아니오 | 확신도 높은 BM25 또는 사이드카 없음에서는 아니오 | `--hybrid` 강제, MLX LFM 임베딩 사이드카, fastembed/BGE 평가 경로 |
@@ -147,9 +147,9 @@ state가 thread-local이므로 사이드카는 single-thread로 실행해야 합
 aidememo --store ./project.sqlite query "release checklist"
 ```
 
-파일 suffix를 백엔드와 일치시키세요(SQLite / `libsqlite`는 `.sqlite`, redb는
-`.redb`). Storage engine이 요구하지는 않지만 `store.backend`와 확장자가 다른
-지속성 계층을 가리키면 이후 오해하기 쉬우므로 `aidememo doctor`가 경고합니다.
+SQLite / `libsqlite` 저장소에는 `.sqlite` 파일 suffix를 사용하세요. Storage
+engine이 요구하지는 않지만 `store.backend`와 확장자가 일치하지 않으면
+`aidememo doctor`가 경고합니다.
 
 ## Source 범위 사용
 
@@ -193,13 +193,12 @@ vendor 계정 인증이 아닙니다. 할당 장부는 기존 세션 포인터�
 
 ## 로컬 저장소 쓰기 경합 방지
 
-기본 SQLite 백엔드는 WAL mode를 사용하고 `BEGIN IMMEDIATE`로 쓰기를 시작합니다.
-각 SQLite busy wait은 최대 1초로 제한하며, 전체 `store.lock_retry_ms` budget이
-소진될 때까지 20–150 ms jitter를 두고 충돌을 재시도합니다. 같은 budget이
-SQLite PRAGMA/schema 초기화에도 적용되므로 여러 새 Codex/Hermes process가 한
-저장소를 열 때 `database is locked` 오류로 즉시 실패하지 않습니다. 선택형
-redb 백엔드도 다른 프로세스가 redb의 독점 파일 lock을 가진 경우 전체
-budget으로 저장소 열기를 재시도합니다.
+SQLite는 기본 백엔드입니다. WAL mode를 사용하고 `BEGIN IMMEDIATE`로 쓰기를
+시작합니다. 각 SQLite busy wait은 최대 1초로 제한하며, 전체
+`store.lock_retry_ms` budget이 소진될 때까지 20–150 ms jitter를 두고 충돌을
+재시도합니다. 같은 budget이 SQLite PRAGMA/schema 초기화에도 적용되므로 여러 새
+Codex/Hermes process가 한 저장소를 열 때 `database is locked` 오류로 즉시
+실패하지 않습니다.
 
 공유 쓰기에는 하나의 daemon을 실행합니다.
 
@@ -207,8 +206,8 @@ budget으로 저장소 열기를 재시도합니다.
 aidememo --backend libsqlite daemon start --store ~/.aidememo/team.sqlite --port 3000
 ```
 
-Daemon 자동 발견은 백엔드를 인식합니다. 같은 경로에 `redb`로 시작한 daemon은
-`sqlite` / `libsqlite`로 설정된 CLI 호출에 재사용되지 않으며 반대도 같습니다.
+Daemon 자동 발견은 설정된 SQLite 저장소 경로 및 백엔드(`sqlite` / `libsqlite`)와
+일치하는 프로세스를 재사용합니다.
 
 짧은 로컬 경합에는 대기 budget을 설정합니다.
 
@@ -297,9 +296,9 @@ LFM은 번들 자산이나 전역 임베딩 기본값이 아닌 선택적 외부
 전용 shadow hint로 취급하며, reranking은 후보 recall이 이미 높을 때만
 사용합니다.
 
-모델 배치, sidecar 설정, 학습, 평가 절차는
-[Liquid AI LFM 실험](LFM_EXPERIMENTS.md)을 참고합니다. 간결한 주장 요약은
-[근거](EVIDENCE.md#모델-배치)에 유지합니다.
+독립형 LFM 평가 스크립트는 이 저장소 외부로 이동했습니다. 기록된 주장
+요약과 이력 원장은 [근거](EVIDENCE.md#모델-배치)와
+[측정 원장](MEASUREMENTS.md#lfm-model-placement-strategy)을 참고하세요.
 
 ## 저장소 백업
 

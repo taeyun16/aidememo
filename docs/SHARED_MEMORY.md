@@ -12,31 +12,28 @@ is a trusted agent fleet: use `source_id` to choose the memory namespace,
 caller must not be allowed to choose either value.
 
 This guide is the deployment-level view. For individual MCP tool schemas, see
-[`MCP Setup`](MCP.md). For locking, backup, and sync details, see
-[`Operations`](OPERATIONS.md). For the accepted but not-yet-shipped multi-tenant
-server, SaaS, and Kubernetes target, see
-[`Server and SSOT Architecture`](SERVER_SSOT.md).
+[`MCP Setup`](MCP.md). For Rex 4-tier tab isolation and multi-host cluster
+sync, see [`Rex Memory Layer`](REX.md). For locking, backup, and sync details,
+see [`Operations`](OPERATIONS.md).
 
 ## Choose the deployment model
 
 | Situation | Recommended layout |
 |---|---|
-| One person, one project | One local SQLite store, stdio MCP, no `source_id` required |
+| One person, one project | One local SQLite 3.51 WAL store, stdio MCP, no `source_id` required |
+| Parallel Rex tabs on one host | `aidememo rex setup --force`: one `~/.aidememo/store.sqlite` WAL ledger, `rex-tab:<window_id>` isolation, `|` linked reads |
 | Several agents sharing one project | One store and one project `source_id`; give each writer a distinct `actor_id` |
+| Multi-host Rex cluster | `aidememo rex promote` on Primary + `aidememo rex join --tunnel` and `aidememo rex sync` on Clients |
 | Several trusted projects on one server | One SQLite store, one `mcp-serve`, and a fixed token binding per source/actor |
 | Mutually untrusted tenants | Separate stores and preferably separate AideMemo processes |
 | Cloud or speculative agent runs | Restore a baseline backup, write locally, then merge only the selected branch log |
 
 These rows describe the implemented shared-store product. They are not a claim
-that the current `source_id` model is a SaaS tenant boundary. The server target
-introduces tenant/project membership, command idempotency, revision guards, and
-an ordered tombstone-bearing change feed instead of widening this local scope
-model.
+that the current `source_id` model is a hostile multi-tenant SaaS boundary.
 
-SQLite / `libsqlite` is the default shared-store backend. Prefer one daemon or
-HTTP server as the writer coordinator. The optional redb backend is useful for
-embedded single-process workloads, but its single-writer file lock makes a
-shared server the practical multi-agent path.
+SQLite 3.51 WAL (`libsqlite`) is the unified shared-store engine. For sustained
+concurrent writes across many processes, configure `store.lock_retry_ms = 5000`
+or run one `aidememo daemon` / `mcp-serve` coordinator.
 
 ## Reference architecture
 
@@ -95,6 +92,51 @@ Entity names and entity types remain a shared ontology inside one store. This
 is why `source_id` is a strong cooperating-team partition, not a hostile
 multi-tenant database boundary. Separate stores are the isolation unit when
 even entity names, resource usage, or administrator access must not be shared.
+
+## Rex Tab isolation, `|` linked reads, and cluster sync
+
+When running inside [Rex](REX.md), `rex.tab_isolation = true` (default) assigns
+each Rex Tab (`window_id`) a dedicated write namespace `rex-tab:<window_id>`
+keyed by `host_id::window_id` in `~/.aidememo/rex-sessions.json`. Panes split
+within the same Tab share that namespace automatically, while different Tabs stay
+isolated by default.
+
+When Tabs or Rex sessions need cross-visibility without collapsing their write
+provenance, link them:
+
+```bash
+# Link another Tab, an entire Rex session, or a shared group
+aidememo rex link "Future:Build Tab"
+aidememo rex link --session Future
+aidememo rex link --group team-sprint "Worker Tab"
+
+# Remove one link or clear all links on the current Tab
+aidememo rex unlink "Review Tab"
+aidememo rex unlink --all
+```
+
+Writes always go to the active Tab's primary `source_id`, while reads join the
+primary namespace and linked sources with `|` (`rex-tab:A|rex-tab:B`). Moving a
+Tab across Rex sessions with `aidememo rex move-tab` preserves its `source_id`
+and records `session_history`.
+
+Across multiple Rex hosts, promote one host to Primary and join from Client
+hosts over an encrypted `rex -S` SSH tunnel:
+
+```bash
+# Primary host
+aidememo rex promote --port 3030 --rex-host primary-box
+
+# Client host
+aidememo rex join --rex-host primary-box --port 3030 --tunnel \
+  --token-file ~/.aidememo/primary.token
+aidememo rex sync
+aidememo rex leave
+```
+
+`aidememo rex sync` pushes local Client deltas and pulls Primary updates
+incrementally against `rex.primary_url`, and `aidememo rex leave` returns the
+node to standalone `local` mode.
 
 ## Share one project between local agents
 

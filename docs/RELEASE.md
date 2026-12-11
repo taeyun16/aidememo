@@ -9,14 +9,6 @@ This page records the package publish order. It is intentionally conservative:
 publish lower-level packages first, then install and smoke the layers above
 them.
 
-## Server release boundary
-
-The single-node remote SSOT Phase 1 engineering gate is complete on main. The
-server foundation remains workspace-only and unpublished; it is not part of the
-public v0.1.0 package contract and does not imply a production SaaS deployment.
-PostgreSQL canonical storage, high availability, managed hosted operations, and
-production backup/restore are Phase 2 or later release work.
-
 ## 1. Registry and repository setup
 
 Create the repository environments and registry trusted-publisher entries before
@@ -84,10 +76,6 @@ Rust crates publish through `.github/workflows/crates-publish.yml` with the
 `crates-publish` environment and crates.io OIDC trusted publishers. The first
 release was bootstrapped from an operator machine; normal releases do not use a
 repository `CARGO_REGISTRY_TOKEN` secret.
-
-The Elixir NIF is currently documented as a local/path binding. There is no Hex
-publish workflow or repository `HEX_API_KEY` requirement yet; add those only if
-the project decides to publish `aidememo_nif` through Hex.
 
 Optional runtime keys such as `OPENAI_API_KEY` are for local feature use
 (`aidememo extract --llm`) and are not release secrets.
@@ -203,7 +191,7 @@ Publish in dependency order:
 
 1. `aidememo-core`
 2. `aidememo-cli`
-3. `aidememo-ffi`, `aidememo-napi`, `aidememo-nif`, `aidememo-python`
+3. `aidememo-napi`, `aidememo-python`
 
 `aidememo-cli` and all native bindings depend on `aidememo-core`, so their
 `cargo publish --dry-run` checks will fail against crates.io until

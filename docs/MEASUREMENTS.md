@@ -31,7 +31,6 @@ python3 bench/multi-agent/scenario_f_workflow_triggers.py
 python3 bench/multi-agent/scenario_g_hermes_binding.py
 python3 bench/multi-agent/scenario_h_workflow_natural_prompt.py
 AIDEMEMO_E2E_SETUP_ONLY=1 python3 bench/multi-agent/scenario_h_workflow_natural_prompt.py
-cargo build -p aidememo-cli --release --features redb
 python3 bench/multi-agent/scenario_d_concurrent_writers.py
 python3 bench/multi-agent/scenario_j_lock_retry_sweep.py
 python3 bench/multi-agent/scenario_k_sdk_workflow_parity.py
@@ -51,7 +50,6 @@ scripts/demo-workflow.sh
 scripts/ci-local.sh demo
 scripts/sdk-promotion-check.sh
 scripts/ci-local.sh sdk
-scripts/artifact-s3-minio-conformance.sh
 ```
 
 The gbrain adapter path is documented in
@@ -59,33 +57,12 @@ The gbrain adapter path is documented in
 with current scorecards in
 [`benchmarks/gbrain-evals-adapter/RESULTS.md`](https://github.com/taeyun16/aidememo/blob/main/benchmarks/gbrain-evals-adapter/RESULTS.md).
 
-## S3-Compatible Artifact Conformance
-
-On 2026-08-02, `scripts/artifact-s3-minio-conformance.sh` passed 1/1 lifecycle
-test against a disposable local MinIO
-`RELEASE.2025-10-15T17-29-55Z` process on macOS arm64. The harness creates an
-isolated temporary data directory and bucket, consumes the adapter's actual
-presigned HTTP `PUT` and `GET` capabilities, requires the immutable-key replay
-to return `412 Precondition Failed`, verifies trusted `HEAD` metadata and exact
-SDK bytes, then performs idempotent deletion and confirms absence. It cleans up
-the process and temporary directory on success or failure.
-
-This closes only the reproducible local MinIO slice. No managed Cloudflare R2,
-AWS S3, latency, cost, multipart, or long-duration reliability result was
-measured in that run. The same ignored Rust test can target a disposable
-managed bucket by explicitly setting `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY`, `AIDEMEMO_S3_TEST_BUCKET`,
-`AIDEMEMO_S3_TEST_ENDPOINT`, region, prefix, and path-style mode.
-
 ## Agent UX
 
 | Scenario | Result | Interpretation |
 |---|---:|---|
 | Hermes mixed-source prompt, unscoped | beta facts included 2/2 | Shared stores leak neighbouring source context unless scoped. |
 | Hermes mixed-source prompt, `source_id=alpha` | alpha recall 2/2, beta leakage 0/2 | `source_id` gives clean per-agent/per-source reads. |
-| Hermes serverless shared store (optional redb), retry `0` | 10/20 writes persisted, 10 lock errors | redb's process lock is visible without smoothing. |
-| Hermes serverless shared store (optional redb), retry `5000` | 20/20 writes persisted, 0 errors; wall 2.16s, p50 98.1ms, max 1.22s | The redb plugin path can smooth ordinary two-agent local sharing when retry is enabled. |
-| Scenario J redb serverless lock-retry sweep, retry `5000` | Smooth until 4 concurrent writers; at 8 writers 79/80 persisted, p95 2.99s | Keep optional-redb serverless sharing for small same-host teams; switch to daemon when high parallel write volume is normal. |
 | HTTP shared `aidememo mcp-serve`, 2 clients x 10 writes | 20/20 persisted; p50 18.4ms, p95 41.8ms, wall 251ms | Daemon mode is still the faster high-concurrency path; the SQLite MCP soak covers the default backend's concurrent write path. |
 | Workflow trigger Scenario F, 4 sparse tickets | 13/13 invariants; p95 2.48s; max context 3,023 chars; forbidden leakage 0 | CLI, MCP, and Hermes paths create distinct sessions/ticket facts and keep `source_id`-scoped ticket context separated. |
 | Hermes workflow binding Scenario G, 4 sparse tickets | 5/5 invariants; shape parity 4/4; leakage 0; p50 1,795.71ms CLI vs 13.14ms binding | When `aidememo-python` is installed, Hermes composes workflow packs in process: same context contract, about 137x lower p50 after the first model/index warmup. |
@@ -1025,216 +1002,90 @@ rescues across confidence/margin grids. Use that gate before promoting any
 ## Performance
 
 The unlabelled April 2026 output from `benchmarks/src/bin/performance.rs` was
-retired after SQLite became the default backend. Its redb-era values are not
-current default-path evidence and should not be compared with new runs without
-the original backend and execution envelope.
+retired after SQLite became the canonical storage backend. Historical pre-SQLite
+values are not current default-path evidence and should not be compared with new
+runs without the original execution envelope.
 
 The runner still writes a local `benchmarks/results/performance.json` for
 development comparisons, but that file is ignored by default. Promote a future
 snapshot only with the commit, backend, durability mode, toolchain, host, model
 readiness, exact operation names, and reproduction command. Until then, use the
-dated backend probe below for the public storage comparison and the
+dated SQLite baseline probe below for the public storage summary and the
 scenario-specific sections above for daemon and model latency.
 
 ### Storage Backend Probe
 
-`benchmarks/src/bin/storage_backend_probe.rs` compares the optional redb-backed
-AideMemo API path with the default SQLite schema. SQLite is now the default
-runtime backend (`store.backend = "sqlite"`, default Cargo features) with
-normalized `entities`, `facts`, `fact_entities`, `relations`, feedback tables,
-secondary indexes, JSON record payloads, and FTS5. Results are written to
-`benchmarks/results/storage_backend_probe.json`.
+SQLite is the runtime backend (`store.backend = "sqlite"`, with `libsqlite`
+alias) using normalized `entities`, `facts`, `fact_entities`, `relations`,
+feedback tables, secondary indexes, JSON/JSONB record payloads, and FTS5.
 
-Local macOS arm64 run on 2026-06-13:
-
-```bash
-cargo run --release -p aidememo-benchmarks --bin storage_backend_probe
-```
-
-10,000-fact synthetic store, p95 latency after the redb
-`fact_list(entity_id=...)` fast path started using the existing
-`fact_by_entity` prefix index:
+Local macOS arm64 SQLite baseline run on 2026-06-13 (10,000-fact synthetic
+store, p95 latency):
 
 | Backend | Build | Single `fact_add` | Batch per fact | All facts scan | Entity facts | Search | Open existing |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| redb immediate | 3086.79 ms | 6.38 ms | 0.122 ms | 30.00 ms | 6.12 ms | BM25 0.92 ms | 38.23 ms |
-| redb eventual | 425.35 ms | 1.23 ms | 0.050 ms | 30.04 ms | 6.04 ms | BM25 0.96 ms | 32.90 ms |
 | SQLite WAL FULL | 95.23 ms | 0.25 ms | 0.022 ms | 1.66 ms | 0.022 ms | FTS5 0.12 ms | 1.53 ms |
 | SQLite WAL NORMAL | 89.24 ms | 0.19 ms | 0.023 ms | 1.59 ms | 0.017 ms | FTS5 0.13 ms | 0.77 ms |
 
 Interpretation:
 
-* SQLite is now the default backend. It naturally fits entity/fact joins,
-  indexed filtered lists, migrations, introspection, and persistent FTS.
-* The redb `fact_list_entity` path improved from the earlier all-scan result
-  (`~29 ms`) to `~6 ms` after using `fact_by_entity`. The remaining gap is no
-  longer from total-store scanning; it is the cost of point-hydrating JSON facts
-  through the redb table path versus SQLite's join/index cursor.
-* redb immediate write latency is dominated by per-transaction fsync. The
-  existing `store.durability = eventual` knob narrows single-write cost, but
-  SQLite still wins this synthetic write path while also maintaining FTS rows.
-* SQLite FTS5 is not directly equivalent to the current in-memory BM25 index,
-  but the persistent-index result supports a deeper local SQLite spike.
+* SQLite naturally fits entity/fact joins, indexed filtered lists, migrations,
+  introspection, and persistent FTS.
 
-Runtime promotion status:
+Runtime and surface validation:
 
-* `crates/aidememo-core/src/backend.rs` defines `StoreBackend` plus `StoreKind`,
-  so `AideMemo::open` can select redb or SQLite from `config.store.backend`.
-  The trait also owns the shared archive-transfer contract
-  (`existing_fact_ids`, `fact_archive_to`): cold-tier moves must preserve
-  `FactId`, skip already-archived hot misses, and delete from hot only after the
-  cold store can address the archived id.
-* `crates/aidememo-core/src/sqlite_store.rs` implements the same public store
+* `crates/aidememo-core/src/sqlite_store.rs` implements the full public store
   surface used by entity/fact CRUD, relation graph traversal, lint, ingest,
   BM25 search, query, archive/cold-tier moves, JSONL import/export, pull sync,
   feedback, and semantic-adapt adapter state.
-* JSONL import now uses the same ID-preserving upsert path as sync import.
-  This makes `aidememo export` from a redb store followed by `aidememo import`
-  into a SQLite store a usable migration primitive instead of allocating fresh
-  ULIDs.
-* `aidememo-cli` defaults to SQLite and exposes a `redb` Cargo feature that
-  forwards `aidememo-core/redb`; build with
-  `cargo build -p aidememo-cli --features redb` before setting
-  `aidememo config set store.backend redb`. Redb-only builds
-  (`--no-default-features --features redb`) default to `store.backend = "redb"`
-  and `./_meta/wiki.redb`, so the optional backend remains directly usable
-  without a SQLite feature compiled in.
-* The Python, Node, Elixir, and C native binding crates share the same default
-  SQLite backend and optional `redb` feature. This keeps the SDK replacement
-  path aligned with CLI/MCP instead of making backend choice a CLI-only spike.
-* `sqlite_matches_redb_for_core_public_api_fixture` seeds the same fixture into
-  redb and SQLite, then compares stats, fact contents, traversal output, and
-  BM25 search results.
-  `sqlite_matches_redb_for_mutation_feedback_and_relation_contract` applies the
-  same entity rename/delete, fact delete, pin, direct fact feedback, search
-  feedback, and relation remove sequence to redb and SQLite, then compares the
-  resulting user-visible snapshot. This caught and fixed the legacy redb
-  `fact_feedback` path that changed an in-memory record but did not persist the
-  updated relevance score.
-  `archive_contract_matches_redb_sqlite_and_libsqlite_public_api` exercises
-  the same hot-to-cold archive contract through the public `AideMemo` API on
-  redb, canonical SQLite, and the `libsqlite` alias. Together these are the
-  current semantic parity gates for backend promotion.
-* `sqlite_import_preserves_redb_export_ids_for_migration_gate` exports a redb
-  fixture, imports it into canonical SQLite and the `libsqlite` alias, verifies
-  entity/fact IDs and graph/search parity, then replays the same JSONL to prove
-  the migration path is idempotent.
-* `sync_export_import_is_backend_compatible` verifies the pull-sync wire format
-  in both directions for redb, canonical SQLite, and the `libsqlite` alias
-  (`redb → sqlite/libsqlite`, `sqlite/libsqlite → redb`). It checks full sync
-  entity/fact/relation ID preservation and then applies an incremental delta
-  with `entity_describe` plus `fact_supersede`, proving in-place updates cross
-  the backend boundary as well as fresh inserts.
-* `scripts/storage-backend-parity.sh` is the CLI/MCP gate: redb/SQLite
-  mutation and feedback parity, redb export/import into canonical SQLite and
-  the `libsqlite` alias, redb/SQLite/libsqlite sync compatibility, relation
-  preservation, SQLite cold-tier archive/search, and 24 concurrent MCP writes
-  through `mcp-serve`. It also starts a `libsqlite` daemon and verifies the
-  registry records the canonical SQLite backend, accepts the `sqlite` /
-  `libsqlite` aliases, and rejects same-path redb discovery.
-* `scripts/storage-backend-sqlite-full-surface.sh` is the SQLite-only
-  full-surface smoke: it builds the CLI with `--no-default-features --features
-  sqlite` and exercises init, ingest, entity/fact writes, entity rename/delete,
-  fact delete, BM25 search/query, graph traversal, sessions, workflow start,
-  archive, export, and import without redb compiled in. It defaults
-  `store.backend` to the `libsqlite` alias, so the full public surface proves
-  both the canonical SQLite backend and the user-facing libsqlite spelling
-  resolve to the same implementation.
-* `scripts/storage-backend-sqlite-advanced-surface.sh` is the SQLite-only
-  advanced-surface smoke: it builds the same no-default SQLite CLI and verifies
-  CLI-level `store.lock_retry_ms` busy-timeout behaviour under a held SQLite
-  writer lock, fact-level feedback, search feedback, adapter train/status/eval,
-  heuristic extract preview/apply, pending approve/reject, and TTL-only
-  consolidate without model downloads. It also defaults `store.backend` to the
-  `libsqlite` alias. The TTL gate explicitly runs with `--semantic-threshold
-  0`, proving expiry is independent from semantic dedup.
+* `crates/aidememo-core/src/backend.rs` defines `StoreBackend` plus `StoreKind`,
+  including the shared archive-transfer contract (`existing_fact_ids`,
+  `fact_archive_to`): cold-tier moves must preserve `FactId`, skip
+  already-archived hot misses, and delete from hot only after the cold store
+  can address the archived id.
+* The Python and Node native binding crates share the same default SQLite
+  backend (`sqlite` / `libsqlite`), keeping the SDK path aligned with CLI/MCP.
+* `scripts/storage-backend-sqlite-full-surface.sh` is the SQLite full-surface
+  smoke exercising init, ingest, entity/fact writes, entity rename/delete, fact
+  delete, BM25 search/query, graph traversal, sessions, workflow start, archive,
+  export, and import under both canonical `sqlite` and the `libsqlite` alias.
+* `scripts/storage-backend-sqlite-advanced-surface.sh` verifies CLI-level
+  `store.lock_retry_ms` busy-timeout behaviour under a held SQLite writer lock,
+  fact-level feedback, search feedback, adapter train/status/eval, heuristic
+  extract preview/apply, pending approve/reject, and TTL-only consolidate without
+  model downloads.
 * `fact_archive_preserves_mcp_fact_get_for_cold_tier` is the MCP archive
   invariant gate: archived facts leave the hot store, `aidememo_fact_get` still
-  resolves them from the backend-specific cold tier, default search hides them,
-  and `include_archive:true` search returns them.
-* `scripts/storage-backend-real-corpus-diff.sh` ingests the repo's real docs
-  corpus into redb, canonical SQLite, and the `libsqlite` alias independently,
-  normalizes away backend-specific ULIDs/timestamps, compares entity/fact/
-  relation exports, then compares BM25 search results across representative
-  queries.
-* `scripts/storage-backend-sqlite-mcp-soak.sh` builds the same no-default
-  SQLite CLI, defaults `store.backend` to the `libsqlite` alias, and runs
-  representative SQLite-backed MCP tools before the load soak: batch add,
-  entity describe/get/list, fact edit/get/list/pin/supersede/archive,
-  search/query/context/recent/session_start, overview/doctor, traverse/path,
-  aggregate, extract preview, workflow_start, and include-archive search. It
-  then writes 200 facts through 16 parallel HTTP MCP callers, verifies unique
-  fact IDs, final stats, and BM25 visibility for a tail write. It also starts
-  and stops a SQLite-only daemon and checks daemon-discovered BM25 search. Set
-  `AIDEMEMO_SQLITE_MCP_SOAK_BACKEND=sqlite` to exercise the canonical spelling.
-* `scripts/storage-backend-sdk-bindings-check.sh` verifies the SDK/binding
-  surface: Python compile checks for default SQLite / explicit SQLite-only /
-  redb-only builds, plus backend open/write/header tests for Node, Elixir NIF,
-  and C. The tests cover omitted/empty backend arguments inheriting the
-  compiled default, the `libsqlite` alias, and redb-only Cargo feature builds.
-  Python runtime packaging is covered by `scripts/aidememo-python-pack-smoke.sh`.
-* The CI `storage-backend-compat` job runs the parity, real-corpus diff,
-  SQLite MCP soak, and SDK binding backend gates on Ubuntu after lint. That
-  keeps redb/SQLite sync/import/archive compatibility, libsqlite runtime
-  spelling, concurrent SQLite MCP writes, and SDK feature boundaries visible in
-  PR checks instead of relying only on local `ci-local.sh test` runs.
-* `scripts/release-preflight.sh` runs the storage backend feature, SQLite
-  full-surface, SQLite advanced-surface, parity, real-corpus diff, SQLite MCP
-  soak, and SDK binding backend gates by default. Set
-  `AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0` only for narrow non-storage
-  release checks.
-* `s3` no longer enables the `redb` feature. Its local WAL staging path uses
-  SQLite (`wal.sqlite`), so `cargo check -p aidememo-core --no-default-features
-  --features s3` proves the S3/manifest code can build without compiling the
-  optional redb backend.
-* `scripts/storage-backend-feature-gate.sh` locks the Cargo feature boundary:
-  default and SQLite-only core/CLI/SDK builds plus S3-only core builds must
-  omit the `redb` crate from `cargo tree`, while redb still appears only when
-  the explicit `redb` feature is selected. It also builds a redb-only CLI and
-  smoke-tests that empty-config defaults report `store.backend = "redb"` /
-  `./_meta/wiki.redb` and create a `.redb` store rather than a SQLite file.
+  resolves them from `<store>.cold.sqlite`, default search hides them, and
+  `include_archive:true` search returns them.
+* `scripts/storage-backend-sqlite-mcp-soak.sh` runs representative SQLite-backed
+  MCP tools before writing 200 facts through 16 parallel HTTP MCP callers,
+  verifies unique fact IDs, final stats, and BM25 visibility for a tail write,
+  and checks daemon-discovered BM25 search.
+* `s3` uses SQLite (`wal.sqlite`) for its local WAL staging path so S3/manifest
+  builds require no separate storage backend.
 
-Validation added in the runtime spike:
+Validation:
 
 ```bash
 cargo test -p aidememo-core
-cargo test -p aidememo-core --no-default-features --features sqlite
-cargo test -p aidememo-core --no-default-features --features redb
-cargo test -p aidememo-core --features sqlite,redb archive_contract_matches_redb_sqlite_and_libsqlite_public_api
-cargo test -p aidememo-core --features sqlite,redb sqlite_matches_redb_for_mutation_feedback_and_relation_contract
-cargo test -p aidememo-core --features sqlite,redb sync_export_import_is_backend_compatible
-cargo test -p aidememo-core --features sqlite,redb,semantic sqlite_import_preserves_redb_export_ids_for_migration_gate
 cargo test -p aidememo-core --features sqlite,semantic,semantic-adapt
 cargo check -p aidememo-core --no-default-features --features s3
-./scripts/storage-backend-feature-gate.sh
 cargo check -p aidememo-cli
-cargo test -p aidememo-cli --no-default-features --features redb --bin aidememo
 ./scripts/storage-backend-sqlite-full-surface.sh
 ./scripts/storage-backend-sqlite-advanced-surface.sh
-./scripts/storage-backend-parity.sh
-./scripts/storage-backend-real-corpus-diff.sh
 ./scripts/storage-backend-sqlite-mcp-soak.sh
-./scripts/storage-backend-sdk-bindings-check.sh
 ```
 
-Current replacement read:
+Current runtime read:
 
-* SQLite is now the default backend and runs through the full public
-  `AideMemo` API surface in tests. The main replacement blockers are no longer
-  graph/search/lint/ingest wiring.
-* The redb path remains available as an explicit Cargo feature and runtime
-  backend selection. Archive siblings use backend-specific suffixes
-  (`.cold.redb` for redb, `.cold.sqlite` for SQLite), the docs corpus parity
-  gate covers a representative real markdown corpus, and the local MCP soak
-  covers concurrent SQLite write traffic.
+* SQLite is the canonical local backend and runs through the full public
+  `AideMemo` API surface in tests, with `.cold.sqlite` for archive siblings.
 * `aidememo doctor` warns when `store.backend` and the store path extension
-  imply different persistence layers, for example `store.backend = "redb"`
-  with `wiki.sqlite`. The engine can open those combinations, but release
-  guidance keeps suffixes aligned so users can tell which backend owns a file.
+  do not match so users can tell which file layout is active.
 * libSQL/Turso remote operation is still a separate decision. The current
   implementation uses bundled SQLite through rusqlite and the S3 manifest/WAL
-  path uses local SQLite staging; this proves relational schema fit and local
-  runtime replaceability, not managed remote replication semantics.
+  path uses local SQLite staging.
 
 ### SQLite Snapshot Backup
 
@@ -1264,9 +1115,7 @@ Validation added with the backup command:
 ```bash
 cargo check -p aidememo-core --features sqlite
 cargo check -p aidememo-cli
-cargo check -p aidememo-core --no-default-features --features redb
 cargo check -p aidememo-core --no-default-features --features s3
-cargo check -p aidememo-cli --no-default-features --features redb
 cargo check -p aidememo-cli --features s3
 cargo test -p aidememo-core --features sqlite backup
 python3 scripts/docs-feature-gate.py
@@ -1335,8 +1184,6 @@ SDK / binding validation:
 | `aidememo-agent-sdk` | `branch_push` / `branch_merge` forward to local `aidememo-python` when available and fall back to CLI for S3 URIs. Unit tests passed: `13 passed`. |
 | `aidememo-python` | Wheel smoke passed after adding native `branch_push` / `branch_merge`; local branch merge inserted the exported facts and repeated merge inserted `0` duplicates. |
 | `aidememo-napi` | Native Rust test passed: branch push/merge round-trips through already-open handles and repeated merge is idempotent. |
-| `aidememo_nif` | Elixir `mix test` branch smoke covers candidate A/B push, selected-branch merge, repeat-merge idempotency, and local-only S3 URI guard. |
-| C ABI | Not exposed yet; use the CLI branch commands for branch artifacts until that lower-level ABI needs the surface. |
 
 Manual local smoke:
 
@@ -1404,7 +1251,7 @@ The sharing contract is:
 
 | Field | Meaning |
 |---|---|
-| `sharing.lock_retry_ms` | Current local-store contention wait budget: SQLite busy timeout and redb open retry. |
+| `sharing.lock_retry_ms` | Current local-store contention wait budget: SQLite busy timeout and jittered open retry. |
 | `sharing.serverless_recommended_writers` | Measured smooth same-host writer envelope, currently 4. |
 | `sharing.high_concurrency_writers` | Stress point used by Scenario J, currently 8. |
 | `sharing.daemon.state` | `healthy`, `stale_registry`, or `none`. |
@@ -1420,7 +1267,7 @@ Validation:
 | `cargo test -p aidememo-cli doctor_json_includes_shared_store_guidance` | fixture CLI smoke validates JSON `sharing.lock_retry_ms`, `serverless_recommended_writers=4`, `daemon.state`, `recommended_mode`, and actionable hints. |
 | `cargo test -p aidememo-cli doctor_groups_by_code_with_action_hints` | MCP `aidememo_doctor` unit validates lint grouping plus `sharing.serverless_recommended_writers=4`, `recommended_mode=serverless_fail_fast`, and `sharing_retry_disabled`. |
 | `python3 bench/multi-agent/scenario_i_workflow_doctor.py` | 10/10 invariants; CLI/MCP/Hermes each created a workflow ticket; doctor reported `workflow.ready=true`, `recent_ticket_count=3`, and no false no-MCP/no-recent-ticket hints. |
-| `cargo build -p aidememo-cli --release --features redb && python3 bench/multi-agent/scenario_j_lock_retry_sweep.py` | 7/7 invariants; optional-redb `store.lock_retry_ms=5000` stayed smooth through 4 concurrent serverless writers and mostly recovered 8-writer contention. |
+| `python3 bench/multi-agent/scenario_j_lock_retry_sweep.py` | 7/7 invariants; `store.lock_retry_ms=5000` stayed smooth through 4 concurrent serverless writers and mostly recovered 8-writer contention. |
 | `scripts/workflow-release-smoke.sh` | Bundles the first-run workflow demo, Scenario F + I, and a fresh fixture `aidememo doctor --json` assert for release checks. Latest run: demo recovered decision/lesson/error, Scenario F 13/13, Scenario I 10/10, fixture doctor `workflow_ready=true`, `recent_ticket_count=1`, total 13.40s. The timing table includes `ok`/`fail` status and is printed from an EXIT trap so partial failures still leave context; forced `AIDEMEMO_BIN=/bin/false` failure records `fail ... exit 1`. |
 | CI `workflow-release-smoke` job | Runs the same script on Ubuntu after lint with Python 3.13 and a 10-minute timeout. |
 | CI `workflow-lint` job | Runs `actionlint@v1.7.1` across `.github/workflows/*.yml` before heavier Rust checks. Local `actionlint .github/workflows/*.yml`: 0 issues. |
@@ -1462,12 +1309,12 @@ Scenario J lock-retry sweep, May 21 2026:
 | 4 | 5000 | 40/40 | 100.0% | 101.86 | 1282.56 | 3452.56 | 4431.45 |
 | 8 | 5000 | 79/80 | 98.8% | 103.02 | 2988.40 | 5049.66 | 8529.39 |
 
-Product read: optional-redb serverless CLI retry is appropriate for one to four
+Product read: serverless CLI retry is appropriate for one to four
 same-host writers. At eight concurrent writers it is still much better than
 fail-fast mode, but p95 approaches three seconds and one write can still
 exhaust the 5s retry budget; use a shared `aidememo mcp-serve` daemon when that
-level of parallelism is normal. The default SQLite backend has separate
-coverage through `scripts/storage-backend-sqlite-mcp-soak.sh`.
+level of parallelism is normal. SQLite concurrent write throughput is also
+covered through `scripts/storage-backend-sqlite-mcp-soak.sh`.
 
 ## GBrain Adapter Native Backend
 
@@ -1500,7 +1347,7 @@ Packaging readiness:
 
 | Command / workflow | Result |
 |---|---|
-| `scripts/release-preflight.sh` | One-command release gate with timed summary rows. `local` profile runs version gate, changelog release gate, registry readiness gate, public portability gate, workflow syntax lint when `actionlint` is available, docs feature gate/build, binding release smoke, workflow release smoke, and SDK promotion check; the binding smoke now includes NAPI pack/install, `aidememo-agent-sdk` wheel install, and `hermes-aidememo` wheel install by default. `full` profile adds Rust publish dry-run readiness, optional Python/Elixir/C binding smokes, plus `aidememo-python`, `aidememo-agent-sdk`, `hermes-aidememo`, and `aidememo-napi` publish dry-runs. Child scripts still print their own summaries to stdout, but preflight clears child `$GITHUB_STEP_SUMMARY` so CI gets one top-level `release-preflight` table. Binding-only measured path (`AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=0`): version 0.14s, binding smoke 53.13s, total 53.27s. Publish-only full-profile path (`AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_BINDINGS=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=1`): version 0.13s, `aidememo-python` publish 56.19s, agent SDK publish 3.86s, Hermes publish 3.86s, NAPI publish 4.05s, total 68.09s. Narrow full-profile cargo-package integration path (`AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_BINDINGS=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_CARGO_PACKAGE=1 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=0`): version 0.17s, registry readiness 0.04s, Rust publish dry-run readiness 3.58s, total 3.79s. `AIDEMEMO_RELEASE_PREFLIGHT_SDK_REQUIRE_PUBLIC=1` fails the SDK step with exit 1 while recording the failure row. Forced `AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT_BIN=/nonexistent/actionlint` records `fail | workflow syntax lint | 0.00 | /nonexistent/actionlint not installed`. Manual runner-backed execution is available through `.github/workflows/release-preflight.yml`. |
+| `scripts/release-preflight.sh` | One-command release gate with timed summary rows. `local` profile runs version gate, changelog release gate, registry readiness gate, public portability gate, workflow syntax lint when `actionlint` is available, docs feature gate/build, binding release smoke, workflow release smoke, and SDK promotion check; the binding smoke now includes NAPI pack/install, `aidememo-agent-sdk` wheel install, and `hermes-aidememo` wheel install by default. `full` profile adds Rust publish dry-run readiness, optional Python binding smoke, plus `aidememo-python`, `aidememo-agent-sdk`, `hermes-aidememo`, and `aidememo-napi` publish dry-runs. Child scripts still print their own summaries to stdout, but preflight clears child `$GITHUB_STEP_SUMMARY` so CI gets one top-level `release-preflight` table. Binding-only measured path (`AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=0`): version 0.14s, binding smoke 53.13s, total 53.27s. Publish-only full-profile path (`AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_BINDINGS=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=1`): version 0.13s, `aidememo-python` publish 56.19s, agent SDK publish 3.86s, Hermes publish 3.86s, NAPI publish 4.05s, total 68.09s. Narrow full-profile cargo-package integration path (`AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_CHANGELOG=0 AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT=0 AIDEMEMO_RELEASE_PREFLIGHT_DOCS=0 AIDEMEMO_RELEASE_PREFLIGHT_STORAGE_BACKEND=0 AIDEMEMO_RELEASE_PREFLIGHT_BINDINGS=0 AIDEMEMO_RELEASE_PREFLIGHT_WORKFLOW=0 AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0 AIDEMEMO_RELEASE_PREFLIGHT_CARGO_PACKAGE=1 AIDEMEMO_RELEASE_PREFLIGHT_PUBLISH=0`): version 0.17s, registry readiness 0.04s, Rust publish dry-run readiness 3.58s, total 3.79s. `AIDEMEMO_RELEASE_PREFLIGHT_SDK_REQUIRE_PUBLIC=1` fails the SDK step with exit 1 while recording the failure row. Forced `AIDEMEMO_RELEASE_PREFLIGHT_PROFILE=full AIDEMEMO_RELEASE_PREFLIGHT_ACTIONLINT_BIN=/nonexistent/actionlint` records `fail | workflow syntax lint | 0.00 | /nonexistent/actionlint not installed`. Manual runner-backed execution is available through `.github/workflows/release-preflight.yml`. |
 | `.github/workflows/release-preflight.yml` | Manual pre-publish workflow for `scripts/release-preflight.sh`. It takes `version`, `local`/`full` profile, Rust package readiness, publish dry-run, optional binding, SDK smoke, Scenario K, and public-SDK requirement toggles; installs Rust 1.96.0, Python 3.13, Node 24, `uv==0.11.21`, actionlint, and Docusaurus dependencies before running the same release gate. This keeps the heavy release-candidate check out of normal PR CI while making it reproducible in GitHub Actions before publish. |
 | `scripts/changelog-release-check.py` | Offline changelog release gate. Verifies `CHANGELOG.md` has exactly one empty `[Unreleased]` section, a dated current-version section immediately below it, and non-empty release-note content. Latest local run: version=0.1.0, date=2026-07-09. |
 | `scripts/registry-readiness-check.py` | Offline registry mapping gate. Verifies PyPI project names, workflow names, `pypi-publish` / `npm-publish` environments, OIDC `id-token: write` publish permissions, npm root/platform package graph, cargo-package CI wiring, public-registry smoke, release-preflight, fresh-checkout workflow, portability-gate wiring, release-doc package lists, and rejects long-lived publish-token assumptions in first-party publish workflows. |
@@ -1515,9 +1362,9 @@ Packaging readiness:
 | `scripts/ci-local.sh demo` | Local first-run workflow smoke with a timed Markdown summary. `bash -n scripts/ci-local.sh` passes; `scripts/ci-local.sh demo` recovered decision=1, lesson=1, error=1, search_hits=4, workflow latency 128ms, wall 0.91s. `scripts/ci-local.sh all` now runs this check between lint and SDK promotion. |
 | `scripts/ci-local.sh sdk` | Local CI parity hook for the same SDK wording/parity gate. `bash -n scripts/ci-local.sh` passes; direct `scripts/sdk-promotion-check.sh` reports ok=22, ready=3, blocked=2, fail=0. Child SDK details remain in stdout, but `$GITHUB_STEP_SUMMARY` contains only the top-level `ci-local timings` table (`rg -n '^## ' "$summary_file"` returns one heading). Latest local SDK mode total: 0.12s. `scripts/ci-local.sh all` now runs this check between the workflow demo and tests. |
 | SDK promotion GitHub summary | `GITHUB_STEP_SUMMARY=$(mktemp) scripts/sdk-promotion-check.sh` writes a Markdown table with 18 check rows plus metric rows while keeping stdout unchanged. `GITHUB_STEP_SUMMARY=$(mktemp) AIDEMEMO_SDK_PROMOTION_JSON=1 scripts/sdk-promotion-check.sh` still emits valid JSON to stdout. |
-| `scripts/aidememo-release-version.sh` | Unified release version gate. With no args, verifies Cargo, Python, npm, NIF, agent SDK, and Hermes package versions together; with a semver arg, updates every managed package version. Latest run: `0.1.0` pinned; temp-copy bump to `0.1.1` updated Cargo workspace, Python `pyproject.toml`, npm root/platform packages plus optionalDependency pins, `aidememo-nif` `mix.exs`, `aidememo-agent-sdk`, and `hermes-aidememo` metadata/runtime versions. |
+| `scripts/aidememo-release-version.sh` | Unified release version gate. With no args, verifies Cargo, Python, npm, agent SDK, and Hermes package versions together; with a semver arg, updates every managed package version. Latest run: `0.1.0` pinned; temp-copy bump to `0.1.1` updated Cargo workspace, Python `pyproject.toml`, npm root/platform packages plus optionalDependency pins, `aidememo-agent-sdk`, and `hermes-aidememo` metadata/runtime versions. |
 | `scripts/aidememo-python-version.sh` | Version gate for the Python wheel. With no args, verifies `Cargo.toml` workspace version equals `crates/aidememo-python/pyproject.toml` `project.version`; with a semver arg, updates both. Latest run: `0.1.0` pinned. |
-| `scripts/aidememo-python-pack-smoke.sh` | Builds a `aidememo-python` wheel with maturin for a temp venv interpreter, installs that wheel into the venv, runs `crates/aidememo-python/tests/smoke.py`, verifies installed wheel metadata equals `aidememo_python.__version__`, and writes timed rows to stdout and `$GITHUB_STEP_SUMMARY`. The smoke accepts `AIDEMEMO_PYTHON_SMOKE_BACKEND=sqlite\|libsqlite\|redb` and checks the created store file header so an ignored backend argument fails visibly. Local macOS arm64 default SQLite wheel: total 44.93s; version gate 0.04s; `maturin build --release` 42.03s; install 0.72s; smoke 1.41s; version check 0.06s. libsqlite alias smoke (`AIDEMEMO_PYTHON_SMOKE_BACKEND=libsqlite`): total 33.12s; `maturin build --release` 30.59s; install 0.64s; smoke 1.33s; version check 0.05s. redb-only wheel (`AIDEMEMO_PYTHON_PACK_SMOKE_NO_DEFAULT_FEATURES=1 AIDEMEMO_PYTHON_PACK_SMOKE_FEATURES=redb AIDEMEMO_PYTHON_SMOKE_BACKEND=redb`): total 37.14s; `maturin build --release --no-default-features --features redb` 34.58s; install 0.65s; smoke 1.48s; version check 0.06s. All built `aidememo_python-0.1.0-cp313-cp313-macosx_11_0_arm64.whl`; smoke passed including `workflow_start(..., bm25_only=True)` and `AideMemoNotFoundError` typed exception handling, installed version `0.1.0`. |
+| `scripts/aidememo-python-pack-smoke.sh` | Builds a `aidememo-python` wheel with maturin for a temp venv interpreter, installs that wheel into the venv, runs `crates/aidememo-python/tests/smoke.py`, verifies installed wheel metadata equals `aidememo_python.__version__`, and writes timed rows to stdout and `$GITHUB_STEP_SUMMARY`. The smoke accepts `AIDEMEMO_PYTHON_SMOKE_BACKEND=sqlite\|libsqlite` and checks the created store file header so an ignored backend argument fails visibly. Local macOS arm64 default SQLite wheel: total 44.93s; version gate 0.04s; `maturin build --release` 42.03s; install 0.72s; smoke 1.41s; version check 0.06s. libsqlite alias smoke (`AIDEMEMO_PYTHON_SMOKE_BACKEND=libsqlite`): total 33.12s; `maturin build --release` 30.59s; install 0.64s; smoke 1.33s; version check 0.05s. Built `aidememo_python-0.1.0-cp313-cp313-macosx_11_0_arm64.whl`; smoke passed including `workflow_start(..., bm25_only=True)` and `AideMemoNotFoundError` typed exception handling, installed version `0.1.0`. |
 | `scripts/aidememo-python-publish-dry-run.sh` | Builds PyPI publish payloads without uploading and writes a timed Markdown summary. Local macOS arm64: version gate 0.05s, venv 1.36s, `maturin build --release --sdist` 59.48s, payload validation 0.05s, total 60.94s; built `aidememo_python-0.1.0-cp313-cp313-macosx_11_0_arm64.whl` (2.8M) + `aidememo_python-0.1.0.tar.gz` (349K). The dry-run rebuilds the wheel from the sdist, proving the vendored `tokenizers` patch is present; forced `AIDEMEMO_PYTHON_EXPECT_VERSION=9.9.9` records a `fail | version expectation` summary row. |
 | `scripts/aidememo-agent-sdk-publish-dry-run.sh` | Builds pure-Python PyPI payloads without uploading and writes a timed Markdown summary. Local macOS arm64: venv 1.68s, build backend install 0.53s, `python -m build --wheel --sdist` 1.72s, payload validation 0.06s, total 3.99s; built `aidememo_agent_sdk-0.1.0-py3-none-any.whl` + `aidememo_agent_sdk-0.1.0.tar.gz`. Validator checks metadata, wheel/sdist source files, and forbids cache/build artifacts. |
 | `scripts/hermes-aidememo-publish-dry-run.sh` | Builds pure-Python PyPI payloads without uploading and writes a timed Markdown summary. Local macOS arm64: venv 1.65s, build backend install 0.61s, `python -m build --wheel --sdist` 1.60s, payload validation 0.06s, total 3.92s; built `hermes_aidememo-0.1.0-py3-none-any.whl` + `hermes_aidememo-0.1.0.tar.gz`. Validator checks metadata, `aidememo-agent-sdk` and `PyYAML` dependency declarations, `plugin.yaml`, bundled skill files, and cache/build artifact exclusion. |
@@ -1525,8 +1372,7 @@ Packaging readiness:
 | `scripts/aidememo-napi-pack-smoke.sh` | Builds release addon, runs `npm test`, packs root `aidememo-napi`, packs the current platform package, then installs both tarballs into a temp project with offline/no-audit npm flags and verifies `require("aidememo-napi").version()`. Writes timed rows to stdout and `$GITHUB_STEP_SUMMARY`. Local macOS arm64: total 2.81s; build 0.67s; test 1.00s; root pack 0.22s; platform pack 0.53s; install 0.30s. Payloads: root `aidememo-napi-0.1.0.tgz` is 4.18 KB / 4 files / includes README + no `.node`; platform `aidememo-napi-darwin-arm64-0.1.0.tgz` is 2.79 MB / 2 files / includes `aidememo-napi.darwin-arm64.node`; smoke includes `workflowStart(..., bm25Only:true)` and JS Error `code=InvalidArg` with `[entity_not_found]` prefix. |
 | `scripts/aidememo-napi-publish.sh` | Shared publish engine with a timed Markdown summary. `AIDEMEMO_NAPI_PUBLISH_MODE=dry-run|publish`, `AIDEMEMO_NAPI_PUBLISH_SCOPE=platform|root|both`, and optional `AIDEMEMO_NAPI_EXPECT_VERSION` gate both local and CI release flows. Local dry-run passed both scopes and wrote stdout + `$GITHUB_STEP_SUMMARY`: total 4.14s, build 0.65s, test 1.50s, platform publish 0.60s, root publish 0.70s. The payload validator accepts both legacy npm JSON and the current package-name-wrapped npm JSON shape. |
 | `scripts/aidememo-napi-publish-dry-run.sh` | Wrapper around the publish engine with `AIDEMEMO_NAPI_PUBLISH_MODE=dry-run`. Local macOS arm64: root payload `aidememo-napi@0.1.0`, 4 files, 4.18 KB packed, README included, no `.node`; platform payload `aidememo-napi-darwin-arm64@0.1.0`, 2 files, 2.79 MB packed; payload validators passed for both. |
-| `scripts/aidememo-nif-version.sh` | Version gate for the Elixir package. With no args, verifies `Cargo.toml` workspace version equals `crates/aidememo-nif/mix.exs`; with a semver arg, updates both. Latest run: `0.1.0` pinned. |
-| `scripts/bindings-release-smoke.sh` | Cross-binding readiness smoke with a timed Markdown summary. Runs `cargo check -p aidememo-python -p aidememo-napi -p aidememo-nif -p aidememo-ffi`, npm version/pack/install smoke, `aidememo-agent-sdk` wheel install smoke, `hermes-aidememo` wheel install smoke, and reports Python/Elixir/C optional package smokes based on local tools. Local macOS arm64 default path through `release-preflight`: cargo check 2.52s, npm version gate 0.05s, NAPI pack/install smoke 42.01s, agent SDK wheel smoke 3.61s, Hermes wheel smoke 4.70s, Python version gate 0.04s, total 52.93s; child pack-smoke summaries remain in stdout, but `$GITHUB_STEP_SUMMARY` contains only the one top-level `bindings-release-smoke` table. With `AIDEMEMO_BINDINGS_SMOKE_NPM=0 AIDEMEMO_BINDINGS_SMOKE_OPTIONAL=1`, the Python wheel build, Elixir `mix compile.cargo --force && mix test`, and C FFI smoke all passed. |
+| `scripts/bindings-release-smoke.sh` | Cross-binding readiness smoke with a timed Markdown summary. Runs `cargo check -p aidememo-python -p aidememo-napi`, npm version/pack/install smoke, `aidememo-agent-sdk` wheel install smoke, `hermes-aidememo` wheel install smoke, and reports optional Python package smoke based on local tools. Local macOS arm64 default path through `release-preflight`: cargo check 2.52s, npm version gate 0.05s, NAPI pack/install smoke 42.01s, agent SDK wheel smoke 3.61s, Hermes wheel smoke 4.70s, Python version gate 0.04s, total 52.93s; child pack-smoke summaries remain in stdout, but `$GITHUB_STEP_SUMMARY` contains only the one top-level `bindings-release-smoke` table. With `AIDEMEMO_BINDINGS_SMOKE_NPM=0 AIDEMEMO_BINDINGS_SMOKE_OPTIONAL=1`, the Python wheel build smoke passed. |
 | `scripts/sdk-promotion-check.sh` | Package-SDK wording and parity gate for `aidememo-python`, `aidememo-napi`, and `aidememo-agent-sdk`. After public PyPI/npm verification: ok=24, ready=3, blocked=0, fail=0, `local_ready=true`, `sdk_promotable=true`; `AIDEMEMO_PUBLIC_REGISTRY_SMOKE_MODE=verify mise run public-registry-smoke` installed and imported the public Python and Node packages. The gate explicitly checks session-aware writes and pinned context API/docs for Python, Node, and the agent SDK. With `AIDEMEMO_SDK_PROMOTION_RUN_SCENARIO_K=1`, the script self-provisions a temp `aidememo-python` wheel/venv and rebuilds the Node addon before running Scenario K; latest local Scenario K run: 8/8 invariants, p50 CLI 8342.57ms, Python 2.32ms, Node 2.64ms, leakage 0. Release preflight runs this gate by default; CI gets the same table in `$GITHUB_STEP_SUMMARY`; set `AIDEMEMO_RELEASE_PREFLIGHT_SDK_PROMOTION=0` only for focused debugging. |
 | `.github/workflows/aidememo-napi-artifacts.yml` | Manual/tag workflow builds, tests, packs, and uploads root + platform `aidememo-napi` artifacts on Ubuntu, macOS, and Windows. |
 | `.github/workflows/aidememo-python-publish-dry-run.yml` | Manual/tag workflow builds and validates `aidememo-python` PyPI payloads on Ubuntu without uploading. |

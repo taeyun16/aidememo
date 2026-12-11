@@ -158,46 +158,6 @@ assert that tests passed. Configure a stable default per MCP installation with
 `AIDEMEMO_ACTOR_ID`. The alias is non-secret routing metadata, not an
 authenticated vendor account id.
 
-For authenticated remote handoff, store one named credential per account even
-when both accounts use the same server URL:
-
-```bash
-aidememo auth login https://memory.example.com \
-  --profile codex-p1 --project-id aidememo --token-file /secure/p1.token
-aidememo auth login https://memory.example.com \
-  --profile codex-p2 --project-id aidememo --token-file /secure/p2.token
-aidememo handoff --remote-profile codex-p1 send codex-p2 "$AIDEMEMO_SESSION_ID"
-aidememo handoff --remote-profile codex-p2 inbox
-```
-
-The bearer binding supplies actor identity, so remote commands reject actor
-override flags. The supported connected flow is `send`, `inbox`, `outbox`,
-`show/status`, `accept`, and `return`. Install the same route into one stdio MCP
-profile with `mcp-install --remote-profile NAME`; local execution adapters and
-the HTTP MCP gateway remain separate surfaces. See
-[`Hand off a tracked task`](HANDOFF.md).
-
-Maintain a separate canonical exact-read cache for connected SSOT profiles:
-
-```bash
-aidememo --store ./wiki.sqlite replica pull --remote-profile codex-p1
-aidememo --store ./wiki.sqlite replica status
-aidememo --store ./wiki.sqlite --json replica get handoff handoff_...
-aidememo --store ./wiki.sqlite replica reset --force
-```
-
-The default file is `<store>.replica.sqlite`. `pull` bootstraps from one atomic,
-bounded current-state snapshot, then advances the authenticated project cursor
-only after a complete revision-pinned batch commits locally. Scope or
-project-epoch changes, or reusing the file with a different authenticated actor,
-fail closed until an explicit `reset --force`. Handoffs in the snapshot and
-their immutable `handoff_context` records in the change feed are projected to
-that actor as sender or receiver. `status` and
-`get` never contact the server, so cached canonical resources remain readable
-during an outage.
-The bootstrap is currently limited to 10,000 resources. This is not yet the
-BM25/HNSW retrieval replica and it never opens or rewrites the embedded store.
-
 For repeated local accounts, use the shorter agent-oriented surface:
 `agent add --type ... --home ...`, `handoff send ALIAS`, then
 `handoff run ALIAS`.
@@ -326,6 +286,47 @@ caller cannot override either `source_id` or `actor_id`. Bound tokens cannot
 read `/admin/status` or `/sync/since`. Put TLS termination or an encrypted
 private tunnel in front of non-loopback deployments because `mcp-serve` speaks
 plain HTTP.
+
+## Rex terminal integration
+
+Configure host-level Rex Lua actions, shared store defaults, and agent
+skills/hooks, then inspect or coordinate live Rex sessions and multi-host
+clusters (see [`Rex Memory Layer`](REX.md)):
+
+```bash
+aidememo rex setup --force
+aidememo rex sessions
+aidememo rex tabs
+aidememo rex move-tab my-tab --to work
+aidememo rex link peer-tab --group team-a
+aidememo rex hosts --probe
+aidememo rex promote --rex-host primary-mac
+aidememo rex join --rex-host primary-mac --tunnel
+aidememo rex sync
+```
+
+Use `aidememo rex setup --force` to install Lua actions and `SessionStart`
+hooks across supported coding agents, `sessions` / `tabs` / `move-tab` /
+`link` to isolate or share `source_id` namespaces per tab, and `hosts` /
+`promote` / `join` / `sync` for Primary-to-Client Rex clusters.
+
+## Local SQLite JSONB analytics
+
+Run read-only analytical SQL and built-in reports directly over the local
+SQLite JSONB store:
+
+```bash
+aidememo analytics rebuild
+aidememo analytics stats
+aidememo analytics report growth --limit 12
+aidememo analytics report sources
+aidememo analytics report centrality
+aidememo analytics report timeline
+aidememo analytics query "SELECT fact_type, COUNT(*) AS n FROM facts GROUP BY fact_type"
+```
+
+`report` supports `growth`, `sources`, `centrality`, and `timeline`, while
+`query` executes read-only `SELECT` queries up to `--limit` rows.
 
 ## Maintain memory
 

@@ -7,6 +7,14 @@
     "message": "제품의 경계와 기본 메모리 모델을 이해합니다.",
     "description": "Homepage link description for the AideMemo introduction."
   },
+  "homepage.card.rex.title": {
+    "message": "Rex 메모리 레이어",
+    "description": "Homepage link title for the Rex integration guide."
+  },
+  "homepage.card.rex.description": {
+    "message": "에이전트 자동 부트스트랩, 탭 격리, 세션 연결, 여유 호스트 핸드오프를 설정합니다.",
+    "description": "Homepage link description for the Rex integration guide."
+  },
   "homepage.card.quickstart.title": {
     "message": "빠른 시작",
     "description": "Homepage link title for the quickstart."
@@ -95,17 +103,21 @@
     "message": "AideMemo 로고",
     "description": "Alternative text for the AideMemo logo on the homepage."
   },
+  "homepage.rexLogo.alt": {
+    "message": "Rex 터미널 아이콘",
+    "description": "Alternative text for the Rex terminal icon on the homepage."
+  },
   "homepage.eyebrow": {
-    "message": "에이전트를 넘나드는 프로젝트 연속성"
+    "message": "Rex와 코딩 에이전트를 위한 로컬 우선 메모리"
   },
   "homepage.hero.title": {
     "message": "코딩 에이전트를 바꿔도, 작업은 계속됩니다."
   },
   "homepage.hero.subtitle": {
-    "message": "Hermes, Codex, Claude Code와 다른 코딩 에이전트 사이에서 결정, 실패한 시도와 교훈을 이어갑니다. 채팅 동기화 없이, 처음부터 다시 시작하지 않고. 기본 로컬 메모리 루프는 외부 LLM 호출이 필요하지 않습니다."
+    "message": "Rex 터미널과 코딩 에이전트를 위한 로컬 우선 메모리 레이어. 탭, 세션, 호스트를 넘나들며 결정, 실패한 시도, 교훈을 이어갑니다. 기본 로컬 메모리 루프는 외부 LLM 호출이 필요하지 않습니다."
   },
   "homepage.action.start": {
-    "message": "에이전트에 메모리 연결하기"
+    "message": "Rex와 함께 시작하기"
   },
   "homepage.action.github": {
     "message": "GitHub 보기"
@@ -472,6 +484,9 @@
   "homepage.workflow.apply.description": {
     "message": "호스팅 런타임을 도입하지 않고도 MCP, 에이전트 SDK, CLI, 네이티브 바인딩에서 같은 로컬 저장소를 사용합니다."
   },
+  "homepage.interface.rex": {
+    "message": "무설정 4계층 토폴로지, 탭 격리, 여유 호스트 핸드오프"
+  },
   "homepage.interface.mcp": {
     "message": "stdio 또는 HTTP로 제공되는 모델용 도구"
   },
@@ -482,7 +497,7 @@
     "message": "사람과 자동화를 위한 간결한 명령"
   },
   "homepage.interface.native": {
-    "message": "Python, Node, Elixir, C 바인딩"
+    "message": "Python · Node 인프로세스 바인딩"
   },
   "homepage.install.copied": {
     "message": "복사됨"

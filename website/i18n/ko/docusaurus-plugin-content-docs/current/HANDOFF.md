@@ -12,16 +12,17 @@ description: 채팅 기록을 복사하지 않고 하나의 AideMemo 워크플�
 
 > Handoff는 현재 아직 릴리스되지 않은 `main` 기능입니다. 공개 v0.1.0
 > 산출물에는 이 명령이 없습니다. 자동 경로를 진행하기 전에 현재 `main`의
-> 두 진입점을 모두 설치하세요.
+> CLI를 빌드하세요.
 >
 > ```bash
 > cargo install --path crates/aidememo-cli
-> python -m pip install -e ./packages/aidememo-agent-sdk
-> aidememo-worker-lane --help
+> aidememo handoff --help
 > ```
 >
-> `aidememo handoff run`은 SDK가 설치한 `aidememo-worker-lane`에 실행을
-> 위임합니다. 마지막 명령은 설치 사전 점검입니다.
+> `aidememo handoff run`은 Python 런타임 의존성 없이 내장 순수 Rust 워커
+> 레인을 직접 실행합니다(`packages/aidememo-agent-sdk`의
+> `aidememo-worker-lane`에 위임하려면 `AIDEMEMO_WORKER_LANE_BIN`을 설정할 수
+> 있습니다).
 
 ## 가장 짧은 경로
 
@@ -80,80 +81,69 @@ aidememo handoff outbox --actor-id codex-one
 발신자는 수신자의 vendor-local 채팅을 열지 않고도 반환 결과와 연결된 result
 fact를 확인합니다.
 
-## 하나의 원격 프로젝트를 사용하는 두 계정
+## Rex 라이브 패인, 세션 간 이동 및 여유 호스트 핸드오프
 
-`codex-p1`, `codex-p2` 또는 Hermes gateway가 하나의 서버에서 서로 다른 인증
-actor로 동작할 때 named remote credential profile을 사용합니다. 이는
-`handoff run`이 사용하는 credential-free 로컬 `agent` profile과 다릅니다.
+[Rex 터미널 멀티플렉서](REX.md) 안에서는 핸드오프로 실행 중인 대화형 패인을
+깨우거나, 다른 Rex 세션·분할 화면에 워커를 띄우거나, 여유가 있는 피어 호스트로
+작업을 자동 오프로딩할 수 있습니다.
+
+- **라이브 대화형 패인 깨우기(`--rex-wake`)**: 다른 Rex 세션이나 탭에서 이미
+  실행 중인 Claude Code, Codex, Hermes 패인에 정제된 한 줄 깨우기 프롬프트를
+  전송합니다.
+
+  ```bash
+  aidememo handoff send codex-two \
+    --focus "Redis timeout 패치 검토" \
+    --done-when "집중 테스트가 통과하고 리뷰 결과가 기록됨" \
+    --rex-session Future \
+    --rex-tab "Review Tab" \
+    --rex-wake
+  ```
+
+- **Rex 윈도우 또는 분할 화면에서 실행(`--via rex` / `--rex-spawn`)**: 포그라운드
+  셸 대신 Rex가 관리하는 패인 안에서 수신 워커를 실행합니다.
+
+  ```bash
+  aidememo handoff run --via rex codex-two --next
+  aidememo handoff send codex-two \
+    --focus "전체 통합 테스트 실행" \
+    --done-when "통합 테스트 통과 및 결과 팩트 기록" \
+    --rex-session Future \
+    --rex-spawn window
+  ```
+
+- **여유 호스트 오프로딩(`--rex-host auto` + `--with-patch`)**: Rex 호스트들의
+  CPU 부하, 가용 RAM, 활성 패인 수를 프로브해 가장 여유로운 호스트를 선택하고,
+  미커밋 Git diff(최대 256 KiB)를 핸드오프 패킷에 동봉해 원격 워커가
+  `--apply-patch`로 적용하게 합니다.
+
+  ```bash
+  aidememo rex hosts --probe
+
+  aidememo handoff send codex-two \
+    --rex-host auto \
+    --rex-session Future \
+    --rex-spawn window \
+    --with-patch \
+    --focus "여유 호스트에서 테스트 실행" \
+    --done-when "모든 테스트 통과 및 결과 팩트 기록"
+  ```
+
+여러 호스트가 하나의 정본 SQLite WAL 저장소를 공유하려면 한 호스트를 Primary로
+승격하고, Client 호스트에서 `rex -S` SSH 터널로 합류한 뒤 증분 동기화하세요.
 
 ```bash
-aidememo auth login https://memory.example.com \
-  --profile codex-p1 --project-id aidememo \
-  --token-file ~/.config/aidememo/codex-p1.token
-aidememo auth login https://memory.example.com \
-  --profile codex-p2 --project-id aidememo \
-  --token-file ~/.config/aidememo/codex-p2.token
+# Primary 호스트
+aidememo rex promote --port 3030 --rex-host primary-box
 
-# 발신자는 기존 로컬 추적 세션을 원격 SSOT로 라우팅합니다.
-aidememo handoff --remote-profile codex-p1 send codex-p2 \
-  --source-id project:aidememo \
-  --focus "원격 경계 검토" \
-  "$AIDEMEMO_SESSION_ID"
-
-# 수신자 identity는 codex-p2 bearer token에서 결정됩니다.
-aidememo handoff --remote-profile codex-p2 inbox \
-  --source-id project:aidememo
-eval "$(aidememo --store ./codex-p2.sqlite handoff \
-  --remote-profile codex-p2 accept handoff_...)"
-
-# Accept가 canonical session과 bounded context packet을 codex-p2의 선택된
-# embedded store에 materialize했습니다. 그 store에 수신자 소유 근거를 작성합니다.
-aidememo --store ./codex-p2.sqlite fact add "원격 리뷰 통과" --type note --entities Release \
-  --source-id project:aidememo --actor-id codex-p2
-aidememo --store ./codex-p2.sqlite handoff --remote-profile codex-p2 return \
-  --outcome succeeded --result-fact-id 01... handoff_...
-
-aidememo handoff --remote-profile codex-p1 outbox
+# Client 호스트
+aidememo rex join --rex-host primary-box --port 3030 --tunnel \
+  --token-file ~/.aidememo/primary.token
+aidememo rex sync
 ```
 
-여러 named profile이 같은 URL을 사용할 수 있지만 각 profile은 고유한 bearer
-token과 고정 project를 유지합니다. 반복되는 flag 대신
-`AIDEMEMO_REMOTE_PROFILE=codex-p2`를 사용할 수 있습니다. 원격 operation은
-`--actor-id`와 `--from`을 거부하며 서버의 저장된 token binding만 actor authority로
-사용합니다.
-
-원격 `accept`는 project, 인증 actor, handoff, 시도 횟수에서 claim을 결정적으로
-만들고 `return`은 그 claim과 정확한 결과 근거에서 command를 만듭니다. Client는
-전송 실패 후 동일한 HTTP body를 한 번 재시도합니다. 이후 CLI/MCP 실행이 정본
-상태에서 정확히 같은 accept 또는 return을 발견하면 새 전이를 만들지 않고
-`recovered: true`를 반환합니다. 실패 outcome 뒤의 다음 accept는 의도적으로 새
-claim으로 전진합니다.
-
-아직 새로운 `send` 실행까지 멱등인 것은 아닙니다. 실행할 때마다 새 handoff와
-context resource를 만들기 때문에 send 응답이 불확실하면 sender outbox에서 기존
-handoff ID를 찾아 이어가야 합니다. 프로세스 간 `send` 재실행을 중복 제거하려면
-향후 client operation key 또는 offline outbox가 필요합니다.
-
-현재 구현은 connected-write bridge입니다. `send`는 typed session,
-participant-scoped immutable context packet, handoff pointer를 canonical ledger에
-저장합니다. `accept`는 route를 검증한 뒤 session과 packet을 receiver가 선택한
-embedded store의 source-scoped local context fact로 materialize합니다. 두 계정은
-SQLite 파일 하나를 공유할 필요가 없고 이후 retrieval과 결과 작성은 계속 로컬에서
-이뤄집니다. 원격 `send`, `inbox`,
-`outbox`, `show/status`, `accept`, `return`은 구현됐습니다.
-`mcp-install --remote-profile NAME`을 사용하면 stdio MCP도 같은 경로를 사용하며,
-installer가 bearer actor를 확인해 agent profile 하나에 고정합니다. 원격 `run`,
-heartbeat, board, HTTP MCP gateway routing, offline outbox, retrieval indexing은
-이후 작업입니다. `replica pull --remote-profile NAME`은 별도 exact-read cache를
-원자적 snapshot으로 bootstrap하고 revision-pinned change로 증분 전진시키며
-`replica status/get`은 서버 없이도 사용할 수
-있습니다. Typed server fact는 canonical handoff 근거이지만 아직 embedded search
-engine에는 index되지 않습니다.
-
-원격 replica는 actor에 고정됩니다. Generic exact read, snapshot, change feed는
-handoff와 그 `handoff_context`를 인증된 sender 또는 receiver에게만 노출하며,
-replica는 tenant, project, epoch와 함께 actor를 기록합니다. 다른 원격 profile로 같은 replica path를 재사용하기
-전에는 `replica reset --force`를 실행해야 합니다.
+전체 4계층 토폴로지(`Host -> Session -> Tab -> Pane`)와 `git worktree` 병렬
+작업 규칙은 [`Rex 메모리 레이어`](REX.md)를 참고하세요.
 
 ## 유지되는 것
 

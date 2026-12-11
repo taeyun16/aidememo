@@ -49,8 +49,6 @@ guarantee; completion remains a separately validated outcome.
 | `aidememo-agent-sdk` | Agent SDK | Pure-Python composition layer for agents that can execute code. It owns the code-first memory workflow (`Memory.open`, `search_rows`, `coverage_by`, `aggregate_many`, `remember`, `handoff`) plus the external Codex/Claude worker lane, and can run through either the published `aidememo-python` package or the `aidememo` CLI fallback, making it usable from Codex, Claude Code, Hermes, CI, and local scripts. |
 | `aidememo-python` | SDK candidate | Hermes already gets the largest measured lift from in-process Python: Scenario G showed p50 `1795.71ms` CLI vs `13.14ms` binding with shape parity. Scenario K keeps Python shape parity with CLI across sparse tickets. Python exposes `workflow_start` and typed exceptions and is installable from PyPI; promotion now depends on the remaining workflow-level SDK criteria rather than distribution. |
 | `aidememo-napi` | SDK candidate | Node has a published platform-package split, a native adapter path that was `1.66x` faster than daemon BrainBench on the same checkout, a `workflowStart` API, package README examples, stable `[aidememo_code]` error messages, and Scenario K parity with CLI. Promotion now depends on the remaining workflow-level SDK criteria rather than distribution. |
-| `aidememo-nif` | Binding | Useful for Elixir/Erlang systems, but the package is still a thin NIF wrapper over the Rust core. Keep it low-level until Hex packaging, examples, and supervision-friendly lifecycle docs exist. |
-| `aidememo-ffi` | Binding / ABI | C should stay an ABI surface for embedding and downstream language wrappers. Calling it an SDK would imply ownership of memory-management ergonomics across C applications. |
 
 ## Promotion Criteria
 
@@ -97,9 +95,7 @@ stay documented and present in code before release wording changes pass.
    and a public PyPI package.
 3. Evaluate the published `aidememo-napi` package against the same remaining
    workflow-level criteria.
-4. Keep `aidememo-nif` and `aidememo-ffi` as bindings until packaging and lifecycle
-   expectations are stronger.
 
 README wording should distinguish the layers: `aidememo-agent-sdk` is the
-agent-facing SDK, while Python / Node / Elixir / C remain native bindings unless
+agent-facing SDK, while Python and Node remain native bindings unless
 their package-specific promotion criteria pass.
