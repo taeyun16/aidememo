@@ -163,6 +163,70 @@ jobs:
       - name: pin npm trusted-publishing client
         run: npm install --global npm@11.15.0
 
+      - name: verify npm OIDC trusted publisher
+        if: needs.prepare.outputs.mode == 'publish'
+        shell: bash
+        env:
+          TARGET_PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          (async () => {
+            const pkg = process.env.TARGET_PACKAGE;
+            const reqUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            const reqTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            if (!reqUrl || !reqTok) {
+              console.error("Missing GitHub OIDC request environment variables");
+              process.exit(1);
+            }
+            const oidcUrl = new URL(reqUrl);
+            oidcUrl.searchParams.set("audience", "npm:registry.npmjs.org");
+            const ghRes = await fetch(oidcUrl, {
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${reqTok}`,
+              },
+            });
+            if (!ghRes.ok) {
+              console.error(`GitHub OIDC fetch failed: HTTP ${ghRes.status}`);
+              process.exit(1);
+            }
+            const { value: idToken } = await ghRes.json();
+            const claims = JSON.parse(
+              Buffer.from(idToken.split(".")[1], "base64url").toString("utf8")
+            );
+            console.log(
+              "GitHub OIDC claims:",
+              JSON.stringify({
+                repository: claims.repository,
+                job_workflow_ref: claims.job_workflow_ref,
+                environment: claims.environment || null,
+                event_name: claims.event_name,
+                ref: claims.ref,
+              })
+            );
+            const exchUrl = `https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${encodeURIComponent(pkg)}`;
+            const npmRes = await fetch(exchUrl, {
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${idToken}`,
+              },
+            });
+            if (!npmRes.ok) {
+              const body = await npmRes.text();
+              console.error(
+                `npm OIDC exchange rejected for ${pkg}: HTTP ${npmRes.status} ${body}`
+              );
+              process.exit(1);
+            }
+            console.log(`npm OIDC trusted publisher verified for ${pkg} (HTTP ${npmRes.status})`);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE
+
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
           toolchain: 1.100.0
@@ -203,6 +267,70 @@ jobs:
 
       - name: pin npm trusted-publishing client
         run: npm install --global npm@11.15.0
+
+      - name: verify npm OIDC trusted publisher
+        if: needs.prepare.outputs.mode == 'publish'
+        shell: bash
+        env:
+          TARGET_PACKAGE: aidememo-napi
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          (async () => {
+            const pkg = process.env.TARGET_PACKAGE;
+            const reqUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            const reqTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            if (!reqUrl || !reqTok) {
+              console.error("Missing GitHub OIDC request environment variables");
+              process.exit(1);
+            }
+            const oidcUrl = new URL(reqUrl);
+            oidcUrl.searchParams.set("audience", "npm:registry.npmjs.org");
+            const ghRes = await fetch(oidcUrl, {
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${reqTok}`,
+              },
+            });
+            if (!ghRes.ok) {
+              console.error(`GitHub OIDC fetch failed: HTTP ${ghRes.status}`);
+              process.exit(1);
+            }
+            const { value: idToken } = await ghRes.json();
+            const claims = JSON.parse(
+              Buffer.from(idToken.split(".")[1], "base64url").toString("utf8")
+            );
+            console.log(
+              "GitHub OIDC claims:",
+              JSON.stringify({
+                repository: claims.repository,
+                job_workflow_ref: claims.job_workflow_ref,
+                environment: claims.environment || null,
+                event_name: claims.event_name,
+                ref: claims.ref,
+              })
+            );
+            const exchUrl = `https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${encodeURIComponent(pkg)}`;
+            const npmRes = await fetch(exchUrl, {
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                Authorization: `Bearer ${idToken}`,
+              },
+            });
+            if (!npmRes.ok) {
+              const body = await npmRes.text();
+              console.error(
+                `npm OIDC exchange rejected for ${pkg}: HTTP ${npmRes.status} ${body}`
+              );
+              process.exit(1);
+            }
+            console.log(`npm OIDC trusted publisher verified for ${pkg} (HTTP ${npmRes.status})`);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          NODE
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable 2026-07-12
         with:
