@@ -131,7 +131,7 @@ pub struct HandoffBoardItem {
     pub age_ms: u64,
     pub last_activity_at: u64,
     pub next_action: &'static str,
-    pub lifecycle_owner: &'static str,
+    pub lifecycle_owner: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -546,11 +546,13 @@ fn board_item(
         HandoffStatus::Accepted => ("in_progress", "wait_for_result"),
         HandoffStatus::Completed => ("returned", "validate_result"),
     };
-    let lifecycle_owner = if record.upstream_system.as_deref() == Some("hermes_kanban") {
-        "hermes_kanban"
-    } else {
-        "caller"
-    };
+    let lifecycle_owner = record
+        .upstream_system
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("caller")
+        .to_string();
     HandoffBoardItem {
         assignment: record,
         lane,

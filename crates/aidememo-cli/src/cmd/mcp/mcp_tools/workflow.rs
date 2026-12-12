@@ -1,6 +1,6 @@
 use aidememo_core::{
-    AideMemo, AideMemoError, EntitySort, EntitySummary, FactListOpts, FactRecord, LintIssue,
-    ListOpts, WorkflowStartOpts,
+    AideMemo, AideMemoError, EntityInput, EntitySort, EntitySummary, EntityType, FactInput,
+    FactListOpts, FactRecord, FactType, LintIssue, ListOpts, WorkflowStartOpts,
 };
 use serde_json::{Value, json};
 
@@ -207,9 +207,11 @@ pub(crate) struct AgentHandoffRequest {
     pub(crate) to_profile: Option<String>,
     pub(crate) focus: Option<String>,
     pub(crate) done_when: Option<String>,
+    pub(crate) upstream_system: Option<String>,
     pub(crate) upstream_task_id: Option<String>,
     pub(crate) upstream_board_id: Option<String>,
     pub(crate) dispatch: bool,
+    pub(crate) auto_session: bool,
     pub(crate) target_host: Option<String>,
     pub(crate) target_rex_session: Option<String>,
     pub(crate) target_rex_tab: Option<String>,
@@ -260,6 +262,33 @@ impl AgentHandoffOutcome {
         obj.insert("to_actor".into(), json!(self.req.to_actor));
         obj.insert("focus".into(), json!(self.req.focus));
         obj.insert("done_when".into(), json!(self.req.done_when));
+        obj.insert(
+            "upstream_system".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_system.as_ref())
+                    .or(self.req.upstream_system.as_ref())
+            ),
+        );
+        obj.insert(
+            "upstream_task_id".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_task_id.as_ref())
+                    .or(self.req.upstream_task_id.as_ref())
+            ),
+        );
+        obj.insert(
+            "upstream_board_id".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_board_id.as_ref())
+                    .or(self.req.upstream_board_id.as_ref())
+            ),
+        );
         obj.insert("fact_count".into(), json!(self.artifact.fact_count));
         obj.insert(
             "resume".into(),
@@ -281,8 +310,53 @@ impl AgentHandoffOutcome {
 
 pub(crate) fn execute_agent_handoff(
     wiki: &AideMemo,
-    req: AgentHandoffRequest,
+    mut req: AgentHandoffRequest,
 ) -> Result<AgentHandoffOutcome, AideMemoError> {
+    let has_session = req
+        .session
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || clean_env("AIDEMEMO_SESSION_ID").is_some();
+    if !has_session && req.auto_session {
+        let session_name = format!("session-{}", aidememo_core::ulid::Ulid::new());
+        let topic = req
+            .focus
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                req.to_actor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|actor| format!("Handoff to {actor}"))
+            })
+            .unwrap_or_else(|| "Handoff session".to_string());
+        let session_entity_id = wiki.entity_add(EntityInput {
+            name: session_name.clone(),
+            entity_type: Some(EntityType::parse("session")),
+            source_page: Some(topic.clone()),
+            ..Default::default()
+        })?;
+        if let Some(sid) = req
+            .source_id
+            .as_deref()
+            .filter(|s| !s.contains(aidememo_core::types::LINKED_SOURCE_DELIM))
+        {
+            wiki.fact_add(FactInput {
+                content: format!("Session {session_name} started: {topic}"),
+                fact_type: Some(FactType::Question),
+                entity_ids: Some(vec![session_entity_id]),
+                tags: Some(vec!["session-start".to_string()]),
+                source_id: Some(sid.to_string()),
+                actor_id: req.from_actor.clone(),
+                ..Default::default()
+            })?;
+        }
+        req.session = Some(session_name);
+    }
     let artifact = artifacts::agent_handoff(
         wiki,
         req.session.as_deref(),
@@ -322,10 +396,7 @@ pub(crate) fn execute_agent_handoff(
                 to_profile: req.to_profile.clone(),
                 focus: req.focus.clone(),
                 done_when: req.done_when.clone(),
-                upstream_system: req
-                    .upstream_task_id
-                    .as_ref()
-                    .map(|_| "hermes_kanban".to_string()),
+                upstream_system: req.upstream_system.clone(),
                 upstream_task_id: req.upstream_task_id.clone(),
                 upstream_board_id: req.upstream_board_id.clone(),
                 target_host: req.target_host.clone(),
@@ -509,6 +580,20 @@ pub(super) fn tool_agent_handoff(args: &Value, wiki: &AideMemo) -> Result<ToolCa
     )
     .map_err(|e| e.to_string())?;
     let routing = resolve_handoff_routing(args)?;
+    let explicit_upstream_system = arg_trimmed_str(args, "upstream_system").map(str::to_string);
+    let explicit_upstream_task = arg_trimmed_str(args, "upstream_task_id").map(str::to_string);
+    let kanban_task = arg_trimmed_str(args, "kanban_task")
+        .map(str::to_string)
+        .or_else(|| clean_env("HERMES_KANBAN_TASK"));
+    let upstream_task_id = explicit_upstream_task.clone().or(kanban_task.clone());
+    let upstream_board_id = arg_trimmed_str(args, "upstream_board_id")
+        .map(str::to_string)
+        .or_else(|| arg_trimmed_str(args, "kanban_board").map(str::to_string))
+        .or_else(|| clean_env("HERMES_KANBAN_BOARD"));
+    let upstream_system = explicit_upstream_system.or_else(|| {
+        (explicit_upstream_task.is_none() && kanban_task.is_some())
+            .then(|| "hermes_kanban".to_string())
+    });
 
     let req = AgentHandoffRequest {
         session: arg_trimmed_str(args, "session")
@@ -525,13 +610,11 @@ pub(super) fn tool_agent_handoff(args: &Value, wiki: &AideMemo) -> Result<ToolCa
         to_profile,
         focus: arg_trimmed_str(args, "focus").map(str::to_string),
         done_when: arg_trimmed_str(args, "done_when").map(str::to_string),
-        upstream_task_id: arg_trimmed_str(args, "kanban_task")
-            .map(str::to_string)
-            .or_else(|| clean_env("HERMES_KANBAN_TASK")),
-        upstream_board_id: arg_trimmed_str(args, "kanban_board")
-            .map(str::to_string)
-            .or_else(|| clean_env("HERMES_KANBAN_BOARD")),
+        upstream_system,
+        upstream_task_id,
+        upstream_board_id,
         dispatch: arg_bool(args, "dispatch", false),
+        auto_session: arg_bool(args, "auto_session", false),
         target_host: routing.target_host.clone(),
         target_rex_session: routing.target_rex_session.clone(),
         target_rex_tab: routing.target_rex_tab.clone(),

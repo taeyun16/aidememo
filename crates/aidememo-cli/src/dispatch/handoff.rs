@@ -588,8 +588,10 @@ struct SendDispatchArgs<'a> {
     source_id: Option<&'a str>,
     focus: Option<&'a str>,
     done_when: Option<&'a str>,
-    kanban_task: Option<&'a str>,
-    kanban_board: Option<&'a str>,
+    upstream_system: Option<&'a str>,
+    upstream_task_id: Option<&'a str>,
+    upstream_board_id: Option<&'a str>,
+    auto_session: bool,
     rex_host: Option<&'a str>,
     rex_session: Option<&'a str>,
     rex_tab: Option<&'a str>,
@@ -609,13 +611,17 @@ fn dispatch_send_via_primary(
         "to_agent": args.to_agent,
         "with_patch": false,
     });
+    if args.auto_session {
+        mcp_args["auto_session"] = serde_json::Value::Bool(true);
+    }
     for (key, val) in [
         ("session", args.session),
         ("source_id", args.source_id),
         ("focus", args.focus),
         ("done_when", args.done_when),
-        ("kanban_task", args.kanban_task),
-        ("kanban_board", args.kanban_board),
+        ("upstream_system", args.upstream_system),
+        ("upstream_task_id", args.upstream_task_id),
+        ("upstream_board_id", args.upstream_board_id),
         ("rex_host", args.rex_host),
         ("rex_session", args.rex_session),
         ("rex_tab", args.rex_tab),
@@ -664,6 +670,11 @@ fn send_handoff(
         done_when,
         kanban_task,
         kanban_board,
+        upstream_system,
+        upstream_task_id,
+        upstream_board_id,
+        allow_unregistered,
+        auto_session,
         rex_wake,
         rex_block,
         rex_host,
@@ -678,16 +689,27 @@ fn send_handoff(
     else {
         unreachable!()
     };
-    let profile = config
-        .installations
-        .get(&installation)
-        .cloned()
-        .ok_or_else(|| {
-            AideMemoError::InvalidInput(format!(
+    let profile = match config.installations.get(&installation).cloned() {
+        Some(p) => Some(p),
+        None if allow_unregistered => {
+            if clean_value(rex_spawn.as_deref()).is_some() {
+                return Err(AideMemoError::InvalidInput(
+                    "--rex-spawn requires a registered agent installation; omit --rex-spawn when using --allow-unregistered".into(),
+                ));
+            }
+            None
+        }
+        None => {
+            return Err(AideMemoError::InvalidInput(format!(
                 "agent {:?} is not connected; add it with `aidememo agent add {} --type codex`",
                 installation, installation
-            ))
-        })?;
+            )));
+        }
+    };
+    let to_agent = profile
+        .as_ref()
+        .map(|p| p.agent.clone())
+        .unwrap_or_else(|| "manual".to_string());
     let from_actor = cmd::handoff::actor_id(from_actor.as_deref()).ok_or_else(|| {
         AideMemoError::InvalidInput(
             "set AIDEMEMO_ACTOR_ID or pass --from with the sending account alias".into(),
@@ -707,20 +729,22 @@ fn send_handoff(
         None
     } else {
         explicit_or_env
-            .or_else(|| profile.source_id.clone())
+            .or_else(|| profile.as_ref().and_then(|p| p.source_id.clone()))
             .or_else(|| resolve_cli_source_id(None, true, store_path, &config))
             .or_else(|| rex_fallback.and_then(|b| b.source_id))
     };
 
-    let raw_host = clean_value(rex_host.as_deref()).or_else(|| profile.rex_host.clone());
+    let raw_host = clean_value(rex_host.as_deref())
+        .or_else(|| profile.as_ref().and_then(|p| p.rex_host.clone()));
     let resolved_host = resolve_send_host(raw_host.as_deref())?;
-    let resolved_rex_session =
-        clean_value(rex_session.as_deref()).or_else(|| profile.rex_session.clone());
-    let resolved_rex_tab = clean_value(rex_tab.as_deref()).or_else(|| profile.rex_tab.clone());
+    let resolved_rex_session = clean_value(rex_session.as_deref())
+        .or_else(|| profile.as_ref().and_then(|p| p.rex_session.clone()));
+    let resolved_rex_tab =
+        clean_value(rex_tab.as_deref()).or_else(|| profile.as_ref().and_then(|p| p.rex_tab.clone()));
     let workspace_hint = workspace
         .as_ref()
         .map(|p| p.display().to_string())
-        .or_else(|| profile.workspace.clone());
+        .or_else(|| profile.as_ref().and_then(|p| p.workspace.clone()));
     let (git_base_commit, git_patch) = if with_patch {
         let patch_ws = workspace
             .clone()
@@ -730,21 +754,32 @@ fn send_handoff(
     } else {
         (None, None)
     };
-    let up_task = clean_value(kanban_task.as_deref()).or_else(|| env_value("HERMES_KANBAN_TASK"));
-    let up_board =
-        clean_value(kanban_board.as_deref()).or_else(|| env_value("HERMES_KANBAN_BOARD"));
+    let explicit_up_system = clean_value(upstream_system.as_deref());
+    let explicit_up_task = clean_value(upstream_task_id.as_deref());
+    let hermes_task =
+        clean_value(kanban_task.as_deref()).or_else(|| env_value("HERMES_KANBAN_TASK"));
+    let up_task = explicit_up_task.clone().or(hermes_task.clone());
+    let up_board = clean_value(upstream_board_id.as_deref())
+        .or_else(|| clean_value(kanban_board.as_deref()))
+        .or_else(|| env_value("HERMES_KANBAN_BOARD"));
+    let up_system = explicit_up_system.or_else(|| {
+        (explicit_up_task.is_none() && hermes_task.is_some())
+            .then(|| "hermes_kanban".to_string())
+    });
 
     let remote_assignment = dispatch_send_via_primary(&SendDispatchArgs {
         config: &config,
         installation: &installation,
-        to_agent: &profile.agent,
+        to_agent: &to_agent,
         from_actor: &from_actor,
         session: session_override.as_deref(),
         source_id: resolved_source_id.as_deref(),
         focus: focus.as_deref(),
         done_when: done_when.as_deref(),
-        kanban_task: up_task.as_deref(),
-        kanban_board: up_board.as_deref(),
+        upstream_system: up_system.as_deref(),
+        upstream_task_id: up_task.as_deref(),
+        upstream_board_id: up_board.as_deref(),
+        auto_session,
         rex_host: resolved_host.as_deref(),
         rex_session: resolved_rex_session.as_deref(),
         rex_tab: resolved_rex_tab.as_deref(),
@@ -768,13 +803,15 @@ fn send_handoff(
                 to_actor: Some(installation.trim().to_string()),
                 from_agent: None,
                 from_profile: None,
-                to_agent: Some(profile.agent),
+                to_agent: Some(to_agent),
                 to_profile: None,
                 focus,
                 done_when,
+                upstream_system: up_system,
                 upstream_task_id: up_task,
                 upstream_board_id: up_board,
                 dispatch: true,
+                auto_session,
                 target_host: resolved_host.clone(),
                 target_rex_session: resolved_rex_session.clone(),
                 target_rex_tab: resolved_rex_tab.clone(),
@@ -792,7 +829,7 @@ fn send_handoff(
     let wake_report = maybe_wake_rex(
         rex_wake,
         rex_block.as_deref(),
-        profile.rex_block.as_deref(),
+        profile.as_ref().and_then(|p| p.rex_block.as_deref()),
         resolved_host.as_deref(),
         resolved_rex_session.as_deref(),
         resolved_rex_tab.as_deref(),

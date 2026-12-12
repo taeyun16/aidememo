@@ -734,6 +734,23 @@
           "type": "string",
           "description": "Optional upstream Hermes Kanban board. Falls back to HERMES_KANBAN_BOARD."
         },
+        "upstream_system": {
+          "type": "string",
+          "description": "Optional upstream orchestrator/control-plane name (e.g. `regent`, `hermes_kanban`). Defaults to `hermes_kanban` when `kanban_task` or `HERMES_KANBAN_TASK` is used without an explicit `upstream_system`."
+        },
+        "upstream_task_id": {
+          "type": "string",
+          "description": "Optional upstream task or workstream ID (takes precedence over `kanban_task`)."
+        },
+        "upstream_board_id": {
+          "type": "string",
+          "description": "Optional upstream board or group ID (takes precedence over `kanban_board`)."
+        },
+        "auto_session": {
+          "type": "boolean",
+          "default": false,
+          "description": "Auto-create a tracked session entity when no `session` is provided and `AIDEMEMO_SESSION_ID` is unset."
+        },
         "dispatch": {
           "type": "boolean",
           "default": false,
