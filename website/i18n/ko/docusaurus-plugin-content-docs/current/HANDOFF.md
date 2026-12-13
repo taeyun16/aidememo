@@ -227,7 +227,22 @@ aidememo-handoff accept "$id"
 aidememo-handoff heartbeat "$id"
 aidememo-handoff result "$id" "캐시 변경 검증 완료"
 aidememo-handoff status "$id"
+aidememo-handoff recent
+aidememo-handoff receipt "$id"
 ```
+
+다시 연결한 뒤 `aidememo-handoff recent`로 보고가 도착했는지 확인하세요.
+터미널에서 번호를 선택하면 전체 인계 ID와 결과 미리보기가 표시됩니다.
+이 화면에서는 내용을 변경할 수 없습니다. 해당 계정의 최근 Regent 보드 항목
+1,000건 중 실패와 완료를 포함해 인계별 최신 보고를 최대 20건까지 보여줍니다.
+시각은 수신 기기의 현지 시간입니다. 입출력을 리디렉션하면 `recent`는 결과
+본문을 제외한 목록을 JSON으로 출력합니다.
+
+`receipt "$id"`는 현재 결과 본문을 최대 500자까지 포함한 JSON을 출력합니다.
+발신 호스트는 근거의 작성자, 세션, 출처가 각각 수신 계정과 인계 정보에 맞는지
+확인합니다. 근거가 삭제되거나 다른 메모로 대체된 경우 본문은 비어 있습니다.
+진행 중인 작업 메뉴에서도 새 결과를 입력하기 전에 마지막 실패 보고를 볼 수
+있습니다. 메뉴를 연 뒤 인계가 변경됐다면 메뉴를 다시 열어 최신 상태를 확인하세요.
 
 발신 호스트는 해당 세션에 결과를 기록하고 Regent에 fact ID를 반환합니다.
 실패를 보고하려면 `--outcome failed`를 지정하세요. 연결이 끊기면
