@@ -9,7 +9,7 @@ adding scratch note files.
 | Script | Purpose |
 |---|---|
 | `ci-local.sh` | Local CI parity with one top-level timed summary: public portability, fmt, clippy, docs, first-run workflow demo, SDK promotion check, and tests. Use `ci-local.sh demo` for just the workflow onboarding smoke or `ci-local.sh sdk` for just the SDK wording/parity gate. |
-| `aidememo-handoff` | Private [Regent receiver](../docs/HANDOFF.md#private-regent-receiver-over-rex) over a Unix socket. |
+| `aidememo-handoff` | Private [Regent receiver](../docs/HANDOFF.md#private-regent-receiver-over-rex) over a Unix socket. Run without arguments in a terminal to choose an assignment by number. |
 | `test-regent-handoff.py` | Run with the path to a built AideMemo CLI to check receiver isolation and result delivery in a temporary store. |
 | `demo-workflow.sh` | Zero-token first-run demo: seeds a temp store, starts a sparse ticket, and verifies decision + lesson + error context. |
 | `openai_check.sh` | Quick OpenAI-compatible API smoke. |

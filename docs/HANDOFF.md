@@ -204,8 +204,23 @@ including their session context on acceptance. Only forward it to a trusted
 account. The receiver has no general memory or sync methods. No Primary URL,
 token, `rex join` or `rex sync` is needed.
 
-Send to `air` in Regent. On the receiver run the following commands with the
-ID from the inbox.
+Send to `air` in Regent. In a terminal on the receiver, run
+`aidememo-handoff` with no arguments. Select a task number, check the sender,
+focus and completion criteria, then enter an action. Press Enter on an empty
+line to cancel. The number refers to the task in the displayed list even if
+another assignment arrives. Reopen the menu to see newer tasks.
+
+| Key | Action |
+| --- | --- |
+| `a` | Accept a pending assignment |
+| `h` | Record progress on an active assignment |
+| `r` | Enter a one-line result and return success |
+| `f` | Enter a one-line failure report |
+
+Run the command again when ready to report progress or a result. The menu
+uses Korean in a Korean locale. With redirected input or output, the default
+command prints the inbox as JSON and performs no writes. For scripts and
+multiline results, use the explicit commands with the full ID.
 
 ```bash
 aidememo-handoff inbox

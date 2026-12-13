@@ -1,6 +1,8 @@
 """Smoke test for the private receiver. Pass the path to a built aidememo."""
 import json
 import os
+import pty
+import select
 from pathlib import Path
 import socket
 import subprocess
@@ -22,10 +24,43 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
     def run(*args):
         return json.loads(subprocess.check_output(args, env=env))
 
-    def send(actor, upstream):
+    def send(actor, upstream, focus="Review"):
         return run(*local, "handoff", "send", actor, "--from", "regent",
-                   "--auto-session", "--allow-unregistered", "--focus", "Review",
+                   "--auto-session", "--allow-unregistered", "--focus", focus, "--done-when", "Tests pass",
                    "--source-id", "rex-tab:w1", "--upstream-system", upstream)["handoff_id"]
+
+    def pick(keys, on_menu=None, *, ok=True, lang="en_US.UTF-8"):
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen(bridge, env=dict(env, LANG=lang), stdin=slave,
+                                  stdout=slave, stderr=slave) as proc:
+                try:
+                    result = bytearray()
+                    deadline = time.monotonic() + 10
+                    answers = iter(keys.splitlines(keepends=True))
+                    prompts = 0
+                    while True:
+                        if time.monotonic() > deadline:
+                            raise AssertionError(bytes(result))
+                        if not select.select([master], [], [], 0.05)[0]:
+                            if proc.poll() is not None:
+                                break
+                            continue
+                        result.extend(os.read(master, 4096))
+                        if result.count(b" > ") > prompts:
+                            if prompts == 0 and on_menu:
+                                on_menu()
+                            os.write(master, next(answers).encode())
+                            prompts += 1
+                    code = proc.returncode
+                    assert (code == 0) == ok, bytes(result)
+                    return result.decode()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
 
     hid = send("air", "regent")
     denied = [send("someone", "regent"), send("air", "other")]
@@ -53,7 +88,29 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         assert not run(*bridge, "inbox")["assignments"]
         facts = run(*local, "fact", "list")
         assert sum(f["content"] == "Verified" for f in facts) == 1
-        print("Regent receiver isolation and result round trip passed")
+        assert run(*bridge) == run(*bridge, "inbox")
+        assert "No open handoffs" in pick("")
+        original = send("air", "regent", "Original\n[2] decoy\x1b[31m")
+        assert "Invalid task number" in pick("2\n", ok=False)
+        menu = pick("1\n\n")
+        assert "Tests pass" in menu and "\x1b" not in menu
+        assert run(*bridge, "status", original)["status"] == "pending"
+        newer = []
+        menu = pick("1\na\n", lambda: newer.append(send("air", "regent", "New task")))
+        assert "Accepted." in menu and "session resume" not in menu and "fact add" not in menu
+        assert run(*bridge, "status", newer[0])["status"] == "pending"
+        assert run(*bridge, "status", original)["status"] == "accepted"
+        current = run(*bridge, "inbox")["assignments"]
+        index = next(str(i) for i, row in enumerate(current, 1) if row["handoff_id"] == original)
+        assert "진행 신호를 보냈습니다" in pick(index + "\nh\n", lang="ko_KR.UTF-8")
+        pick(index + "\nr\n\n")
+        assert run(*bridge, "status", original)["status"] == "accepted"
+        pick(index + "\nf\nMissing dependency\n")
+        assert run(*bridge, "status", original)["outcome"] == "failed"
+        assert "Result returned." in pick(index + "\nr\nFixed dependency\n")
+        assert run(*bridge, "status", original)["status"] == "completed"
+        assert run(*bridge, "status", newer[0])["status"] == "pending"
+        print("Regent receiver isolation, interactive selection and result round trip passed")
     finally:
         server.terminate()
         server.wait(timeout=5)
