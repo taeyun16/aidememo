@@ -231,7 +231,23 @@ aidememo-handoff accept "$id"
 aidememo-handoff heartbeat "$id"
 aidememo-handoff result "$id" "Verified the cache change"
 aidememo-handoff status "$id"
+aidememo-handoff recent
+aidememo-handoff receipt "$id"
 ```
+
+After reconnecting, run `aidememo-handoff recent` to check whether a report
+arrived. In a terminal, choose a number to see the handoff ID and a read-only
+preview. The list shows the latest report per assignment, including failures
+and completed tasks, up to 20 from the last 1,000 Regent board entries for
+the actor. Times use the receiver's local clock. With redirected input or
+output, `recent` prints JSON summaries without result text.
+
+Use `receipt "$id"` for a JSON summary with up to 500 characters of the
+current result. The sender checks the fact against the recipient, session
+and source. The preview is empty if evidence is missing or superseded.
+The open-task menu also shows the last failed report before prompting for
+a new result. If the task changed after the menu opened, reopen it to review
+the new state before submitting.
 
 The sender records the result in the assigned session and returns the fact
 ID to Regent. Use `--outcome failed` to report a failed attempt. If the

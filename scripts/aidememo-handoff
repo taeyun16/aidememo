@@ -2,6 +2,7 @@
 """Receive Regent handoffs through a private Rex Unix socket (Python 3.9+)."""
 
 import argparse
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -14,6 +15,8 @@ import sys
 
 DEFAULT_SOCKET = Path.home() / ".aidememo/regent/handoff.sock"
 MAX_REQUEST = 128 * 1024
+PREVIEW_LIMIT = 500
+STALE = "Assignment changed. Reopen the menu before submitting."
 
 
 def encode(value):
@@ -38,6 +41,27 @@ def call(options, tool, **arguments):
     return json.loads(result["content"][0]["text"])
 
 
+def report_summary(record):
+    # A list of reports needs no session context, patch or request hashes.
+    return {k: record.get(k) for k in (
+        "handoff_id", "from_actor", "to_actor", "focus", "status", "revision",
+        "outcome", "returned_at", "result_fact_id",
+    )}
+
+
+def report_fact(options, record):
+    # Never let the receiver choose a fact ID or a source for a read.
+    previous = record.get("result_fact_id")
+    if not previous or not record.get("returned_at"):
+        return None
+    fact = call(options, "aidememo_fact_get", id=previous, source_id=record.get("source_id"))
+    if (fact["id"] == previous and fact.get("actor_id") == options.actor
+            and fact.get("source_id") == record.get("source_id")
+            and record["session_id"] in fact["entities"]):
+        return fact
+    return None
+
+
 def dispatch(options, request):
     def handoff(action, **args):
         return call(options, "aidememo_handoff_inbox", actor_id=options.actor,
@@ -50,7 +74,14 @@ def dispatch(options, request):
     if action == "inbox":
         rows = handoff("list", limit=1000)["assignments"]
         return {"actor": options.actor, "assignments": [r for r in rows if allowed(r)]}
-    if action not in ("status", "accept", "heartbeat", "result", "return"):
+    if action == "recent":
+        board = handoff("board", upstream_system="regent", compact=True,
+                        include_completed=True, limit=1000)
+        # Board order is last activity, including returns on old assignments.
+        rows = (item["assignment"] for item in board["assignments"])
+        reports = [report_summary(r) for r in rows if allowed(r) and r.get("returned_at")]
+        return {"actor": options.actor, "assignments": reports[:20]}
+    if action not in ("status", "receipt", "accept", "heartbeat", "result", "return"):
         raise ValueError("Unsupported handoff action")
     hid = request["handoff_id"]
     if not re.fullmatch(r"handoff-[0-9A-HJKMNP-TV-Z]{26}", hid):
@@ -58,8 +89,19 @@ def dispatch(options, request):
     record = handoff("status", handoff_id=hid)["assignment"]
     if not allowed(record) or record["handoff_id"] != hid:
         raise ValueError("Assignment unavailable for this receiver")
+    if "expected_revision" in request and request["expected_revision"] != record["revision"]:
+        raise ValueError(STALE)
     if action == "status":
         return record
+    if action == "receipt":
+        try:
+            fact = report_fact(options, record)
+        except (ValueError, KeyError):
+            # The ledger can outlive its evidence. Keep a failed task usable.
+            fact = None
+        content = fact["content"] if fact and not fact.get("superseded_by") else None
+        return dict(report_summary(record), result=content[:PREVIEW_LIMIT] if content else None,
+                    truncated=bool(content and len(content) > PREVIEW_LIMIT))
     if action in ("accept", "heartbeat"):
         packet = handoff(action, handoff_id=hid)
         # A local session resume on the receiver would target the wrong store.
@@ -79,12 +121,9 @@ def dispatch(options, request):
         if record["status"] == "completed":
             # Only the ledger can select the evidence to compare. Never write
             # a candidate fact or expose its contents for a completed task.
-            if previous and record.get("outcome") == outcome:
-                fact = call(options, "aidememo_fact_get", id=previous,
-                            source_id=record.get("source_id"))
-                if (fact["content"] == content and fact.get("actor_id") == options.actor
-                        and fact.get("source_id") == record.get("source_id")
-                        and record["session_id"] in fact["entities"]):
+            if record.get("outcome") == outcome:
+                fact = report_fact(options, record)
+                if fact and fact["content"] == content:
                     return record
             raise ValueError("Handoff already completed with a different result")
         # The store reuses the ID for identical content in this source even
@@ -159,6 +198,8 @@ def exchange(path, payload):
         raise ValueError("Disconnected. Check status before retrying.")
     response = json.loads(line)
     if "error" in response:
+        if response["error"] == STALE:
+            raise ValueError(text(STALE, "인계 상태가 바뀌었습니다. 메뉴를 다시 열어 확인하세요."))
         raise ValueError(response["error"])
     return response["ok"]
 
@@ -173,14 +214,23 @@ def display(value):
     return " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
 
 
-def choose(path, inbox):
+def choose(path, inbox, *, recent=False):
     rows = inbox["assignments"]
     print(f'Regent · {display(inbox["actor"])} · {len(rows)}')
+    if not recent:
+        print(text("Recent reports", "최근 보고 확인"), "· aidememo-handoff recent")
     if not rows:
-        print(text("No open handoffs.", "진행할 인계가 없습니다."))
+        if recent:
+            print(text("No recent reports.", "최근 보고가 없습니다."))
+        else:
+            print(text("No open handoffs.", "진행할 인계가 없습니다."))
         return
     for number, row in enumerate(rows, 1):
-        if row.get("claim_id"):
+        if recent:
+            stamp = datetime.fromtimestamp(row["returned_at"] / 1000).strftime("%m-%d %H:%M")
+            outcome = text("Failed", "실패") if row["outcome"] == "failed" else text("Succeeded", "성공")
+            label = f"{stamp} · {outcome}"
+        elif row.get("claim_id"):
             label = text("Worker", "워커 담당")
         elif row.get("outcome") == "failed":
             label = text("Failed", "실패 보고")
@@ -204,6 +254,13 @@ def choose(path, inbox):
     print(display(row.get("focus")))
     if row.get("done_when"):
         print(text("Done when", "완료 조건"), "·", display(row["done_when"]))
+    snapshot = {"handoff_id": hid, "expected_revision": row["revision"]}
+    if recent or row.get("returned_at"):
+        receipt = exchange(path, dict(snapshot, action="receipt"))
+        preview = display(receipt["result"]) or text("Text unavailable", "본문을 확인할 수 없습니다.")
+        print(text("Last report", "최근 보고"), "·", preview + ("…" if receipt["truncated"] else ""))
+        if recent:
+            return
     if row.get("claim_id"):
         print(text("Already claimed by a worker.", "워커가 담당 중인 작업입니다."))
         return
@@ -223,7 +280,7 @@ def choose(path, inbox):
         return
     if key not in actions:
         raise ValueError(text("Invalid action", "목록에 없는 동작입니다."))
-    payload = {"action": actions[key], "handoff_id": hid}
+    payload = dict(snapshot, action=actions[key])
     if actions[key] == "result":
         content = input(text("Result (one line) > ", "결과 (한 줄) > ")).strip()
         if not content:
@@ -257,7 +314,8 @@ def main():
     server.add_argument("--store", type=Path, required=True)
     server.add_argument("--binary", type=Path, default=Path.home() / ".cargo/bin/aidememo")
     commands.add_parser("inbox")
-    for name in ("status", "accept", "heartbeat", "result", "return"):
+    commands.add_parser("recent", help="Review the latest report on up to 20 assignments")
+    for name in ("status", "receipt", "accept", "heartbeat", "result", "return"):
         command = commands.add_parser(name)
         command.add_argument("handoff_id")
         if name in ("result", "return"):
@@ -268,10 +326,10 @@ def main():
         return serve(args)
     path = args.socket
     del args.socket
-    if args.action is None:
-        inbox = exchange(path, {"action": "inbox"})
+    if args.action in (None, "recent"):
+        inbox = exchange(path, {"action": args.action or "inbox"})
         if sys.stdin.isatty() and sys.stdout.isatty():
-            return choose(path, inbox)
+            return choose(path, inbox, recent=args.action == "recent")
         result = inbox
     else:
         result = exchange(path, vars(args))

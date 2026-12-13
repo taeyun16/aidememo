@@ -29,10 +29,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
                    "--auto-session", "--allow-unregistered", "--focus", focus, "--done-when", "Tests pass",
                    "--source-id", "rex-tab:w1", "--upstream-system", upstream)["handoff_id"]
 
-    def pick(keys, on_menu=None, *, ok=True, lang="en_US.UTF-8"):
+    def pick(keys, on_menu=None, *, ok=True, lang="en_US.UTF-8", recent=False):
         master, slave = pty.openpty()
         try:
-            with subprocess.Popen(bridge, env=dict(env, LANG=lang), stdin=slave,
+            command = [*bridge, "recent"] if recent else bridge
+            with subprocess.Popen(command, env=dict(env, LANG=lang), stdin=slave,
                                   stdout=slave, stderr=slave) as proc:
                 try:
                     result = bytearray()
@@ -73,8 +74,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
             time.sleep(0.02)
         assert path.stat().st_mode & 0o077 == 0
         assert [a["handoff_id"] for a in run(*bridge, "inbox")["assignments"]] == [hid]
+        assert not run(*bridge, "recent")["assignments"]
+        assert "No recent reports" in pick("", recent=True)
         for other in denied:
-            assert subprocess.run([*bridge, "accept", other], env=env, capture_output=True).returncode
+            for action in ("accept", "receipt"):
+                assert subprocess.run([*bridge, action, other], env=env, capture_output=True).returncode
         for tool in ("aidememo_fact_list", "aidememo_fact_get"):
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.connect(str(path))
@@ -103,6 +107,12 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         assert run(*bridge, "status", hid) == result
         assert run(*bridge) == run(*bridge, "inbox")
         assert "No open handoffs" in pick("")
+        recent = run(*bridge, "recent")["assignments"]
+        assert [r["handoff_id"] for r in recent] == [hid]
+        assert not {"request", "session_id", "git_patch", "result"} & recent[0].keys()
+        assert "Verified" in pick("1\n", recent=True)
+        assert run(*bridge, "receipt", hid)["result"] == "Verified"
+        assert run(*bridge, "status", hid) == result
         original = send("air", "regent", "Original\n[2] decoy\x1b[31m")
         assert "Invalid task number" in pick("2\n", ok=False)
         menu = pick("1\n\n")
@@ -124,7 +134,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         assert run(*bridge, "result", original, "Missing dependency", "--outcome", "failed") == failed
         assert run(*bridge, "return", original, failed["result_fact_id"], "--outcome", "failed") == failed
         assert run(*bridge, "status", original) == failed
+        assert "Missing dependency" in pick(index + "\n\n")
+        assert "Missing dependency" in pick("1\n", recent=True, lang="ko_KR.UTF-8")
+        assert run(*bridge, "status", original) == failed
         assert "Result returned." in pick(index + "\nr\nFixed dependency\n")
+        latest = pick("1\n", recent=True)
+        assert "Fixed dependency" in latest and "Missing dependency" not in latest
+        assert sum(r["handoff_id"] == original for r in run(*bridge, "recent")["assignments"]) == 1
         assert run(*bridge, "status", original)["status"] == "completed"
         assert run(*bridge, "status", newer[0])["status"] == "pending"
         # Disconnect before reading the response. The serial server finishes
@@ -140,7 +156,40 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         assert completed["status"] == "completed"
         assert run(*bridge, "result", task, body) == completed
         assert sum(f["content"] == body for f in run(*local, "fact", "list")) == 1
-        print("Regent receiver isolation, interactive selection and result retries passed")
+        assert run(*bridge, "recent")["assignments"][0]["handoff_id"] == task
+        assert run(*bridge, "receipt", task)["result"] == body
+        assert "재연결 Verified after disconnect" in pick("1\n", recent=True, lang="ko_KR.UTF-8")
+        assert run(*bridge, "status", task) == completed
+
+        # The same task changed in another terminal while the picker was open.
+        stale = send("air", "regent", "Concurrent report")
+        run(*bridge, "accept", stale)
+
+        def changed():
+            run(*bridge, "result", stale, "New report", "--outcome", "failed")
+
+        assert "changed" in pick("1\nf\nObsolete report\n", changed, ok=False)
+        receipt = run(*bridge, "receipt", stale)
+        assert receipt["result"] == "New report"
+        # A caller cannot redirect the lookup to a different receipt.
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(str(path))
+            request = dict(action="receipt", handoff_id=stale, fact_id=fact["id"],
+                           result_fact_id=fact["id"], source_id="other")
+            sock.sendall(json.dumps(request).encode() + b"\n")
+            assert json.loads(sock.makefile("rb").readline())["ok"] == receipt
+        subprocess.check_call([*local, "fact", "delete", receipt["result_fact_id"]],
+                              env=env, stdout=subprocess.DEVNULL)
+        assert run(*bridge, "receipt", stale)["result"] is None
+        assert "Text unavailable" in pick("1\n\n")
+        assert all(f["content"] != "Obsolete report" for f in run(*local, "fact", "list"))
+        unsafe = "Hidden\x1b[31m\n" + "한" * 600
+        run(*bridge, "result", stale, unsafe)
+        preview = run(*bridge, "receipt", stale)
+        assert preview["result"] == unsafe[:500] and preview["truncated"]
+        menu = pick("1\n", recent=True)
+        assert "\x1b" not in menu and "한" * 501 not in menu and "…" in menu
+        print("Regent isolation, interactive selection, retries and read-only receipts passed")
     finally:
         server.terminate()
         server.wait(timeout=5)
