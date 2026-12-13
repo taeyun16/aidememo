@@ -1981,6 +1981,20 @@ fn regent_primary_dispatch_resume_retry_and_return_without_local_sync() {
             .success()
     );
     assert!(!remote().args(send).output().unwrap().status.success());
+    let dispatch = [
+        "session",
+        "handoff",
+        "--dispatch",
+        "--from-actor",
+        "reviewer",
+        "--to-actor",
+        "peer",
+        "--source-id",
+        "rex-tab:w1",
+    ];
+    let offline = remote().args(dispatch).arg(session).output().unwrap();
+    assert!(!offline.status.success());
+    assert!(String::from_utf8_lossy(&offline.stderr).contains("Primary unavailable"));
     assert!(
         !remote()
             .args(["handoff", "heartbeat", hid, "--actor-id", "reviewer"])
@@ -2027,6 +2041,19 @@ fn regent_primary_dispatch_resume_retry_and_return_without_local_sync() {
     assert_eq!(returned["assignment"]["status"], "completed");
     let board = run(remote().args(["handoff", "board", "--include-completed"]));
     assert_eq!(board["assignments"].as_array().unwrap().len(), 1);
+
+    let packet = home.join("review.md");
+    let sent = run(remote()
+        .env("AIDEMEMO_SESSION_ID", session)
+        .args(dispatch)
+        .arg("--output")
+        .arg(&packet));
+    assert_eq!(sent["session_id"], session);
+    assert_eq!(sent["dispatched"], true);
+    assert!(sent.get("content").is_none());
+    assert!(fs::read_to_string(packet).unwrap().contains("Verified"));
+    let inbox = run(remote().args(["handoff", "inbox", "--actor-id", "peer"]));
+    assert_eq!(inbox["assignments"][0]["handoff_id"], sent["handoff_id"]);
     assert!(!client.exists());
     let sessions = run(base_cmd(home, &cfg, &primary).args(["--json", "session", "list"]));
     assert_eq!(sessions.as_array().unwrap().len(), 1);

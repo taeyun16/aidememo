@@ -395,67 +395,102 @@ fn session_handoff(
     json: bool,
 ) -> Result<String, AideMemoError> {
     let source_id = resolve_cli_source_id(args.source_id.as_deref(), true, store_path, &config);
-    with_wiki(store_path, config, |wiki| {
-        let (from_agent, from_profile) = cmd::artifacts::resolve_agent_endpoint(
-            "from",
-            args.from_route.as_deref(),
-            args.from_agent.as_deref(),
-            args.from_profile.as_deref(),
-        )?;
-        let (to_agent, to_profile) = cmd::artifacts::resolve_agent_endpoint(
-            "to",
-            args.to_route.as_deref(),
-            args.to_agent.as_deref(),
-            args.to_profile.as_deref(),
-        )?;
-        let req = AgentHandoffRequest {
-            idempotency_key: None,
-            session: args.session,
-            limit: args.limit.unwrap_or(40),
-            include_superseded: args.include_superseded,
-            source_id,
-            from_actor: cmd::handoff::actor_id(args.from_actor.as_deref()),
-            to_actor: clean_value(args.to_actor.as_deref()),
-            from_agent,
-            from_profile,
-            to_agent,
-            to_profile,
-            focus: args.focus,
-            done_when: args.done_when,
-            upstream_system: env_value("HERMES_KANBAN_TASK").map(|_| "hermes_kanban".to_string()),
-            upstream_task_id: env_value("HERMES_KANBAN_TASK"),
-            upstream_board_id: env_value("HERMES_KANBAN_BOARD"),
-            dispatch: args.dispatch,
-            auto_session: false,
-            target_host: None,
-            target_rex_session: None,
-            target_rex_tab: None,
-            workspace_hint: None,
-            git_base_commit: None,
-            git_patch: None,
-            missing_from_actor_msg: "--dispatch requires --from-actor or AIDEMEMO_ACTOR_ID",
-            missing_to_actor_msg: "--dispatch requires --to-actor",
-        };
-        let outcome = execute_agent_handoff(&wiki, req)?;
-        let meta = outcome.metadata_json(false);
-        let wrote_file = args.output.is_some();
-        let mut rendered = cmd::artifacts::write_artifact_or_stdout(
-            args.output.as_deref(),
-            outcome.artifact.body,
-            json,
-            meta,
-        )?;
-        if wrote_file && !json {
-            rendered.push_str(&format!("\nResume: {}", outcome.resume_command));
-        }
-        if !json && let Some(a) = outcome.assignment {
-            rendered.push_str(&format!(
-                "\nAssignment: {} -> {} [{}]",
-                a.from_actor, a.to_actor, a.handoff_id
+    // Preview is a local export. An explicit dispatch uses the same ledger
+    // as handoff send and must never fall through to a local write.
+    let primary = if args.dispatch {
+        cmd::rex::cluster::session_primary(&config, false)?
+    } else {
+        None
+    };
+    let (from_agent, from_profile) = cmd::artifacts::resolve_agent_endpoint(
+        "from",
+        args.from_route.as_deref(),
+        args.from_agent.as_deref(),
+        args.from_profile.as_deref(),
+    )?;
+    let (to_agent, to_profile) = cmd::artifacts::resolve_agent_endpoint(
+        "to",
+        args.to_route.as_deref(),
+        args.to_agent.as_deref(),
+        args.to_profile.as_deref(),
+    )?;
+    let req = AgentHandoffRequest {
+        idempotency_key: None,
+        session: args.session.or_else(|| env_value("AIDEMEMO_SESSION_ID")),
+        limit: args.limit.unwrap_or(40),
+        include_superseded: args.include_superseded,
+        source_id,
+        from_actor: cmd::handoff::actor_id(args.from_actor.as_deref()),
+        to_actor: clean_value(args.to_actor.as_deref()),
+        from_agent,
+        from_profile,
+        to_agent,
+        to_profile,
+        focus: args.focus,
+        done_when: args.done_when,
+        upstream_system: env_value("HERMES_KANBAN_TASK").map(|_| "hermes_kanban".to_string()),
+        upstream_task_id: env_value("HERMES_KANBAN_TASK"),
+        upstream_board_id: env_value("HERMES_KANBAN_BOARD"),
+        dispatch: args.dispatch,
+        auto_session: false,
+        target_host: None,
+        target_rex_session: None,
+        target_rex_tab: None,
+        workspace_hint: None,
+        git_base_commit: None,
+        git_patch: None,
+        missing_from_actor_msg: "--dispatch requires --from-actor or AIDEMEMO_ACTOR_ID",
+        missing_to_actor_msg: "--dispatch requires --to-actor",
+    };
+    let (body, meta) = if let Some(url) = primary {
+        if req.from_actor.is_none() {
+            return Err(AideMemoError::InvalidInput(
+                req.missing_from_actor_msg.into(),
             ));
         }
-        Ok(rendered)
-    })
+        let mut params = serde_json::to_value(&req)
+            .map_err(|err| cmd::internal_err("serialize session handoff", err))?;
+        if let Some(fields) = params.as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
+        let raw = crate::call_primary_tool(&url, "aidememo_handoff", params)?;
+        let mut meta: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|err| cmd::internal_err("Primary session handoff response", err))?;
+        let Some(serde_json::Value::String(body)) = meta
+            .as_object_mut()
+            .and_then(|fields| fields.remove("content"))
+            .filter(|_| meta["handoff_id"].as_str().is_some_and(|id| !id.is_empty()))
+        else {
+            return Err(AideMemoError::Internal(
+                "Incomplete Primary handoff response. Check the outbox before retrying.".into(),
+            ));
+        };
+        (body, meta)
+    } else {
+        let wiki = aidememo_core::AideMemo::open(store_path, config)?;
+        let outcome = execute_agent_handoff(&wiki, req)?;
+        let meta = outcome.metadata_json(false);
+        (outcome.artifact.body, meta)
+    };
+    let mut suffix = String::new();
+    if !json {
+        if args.output.is_some()
+            && let Some(command) = meta["resume"]["command"].as_str()
+        {
+            suffix.push_str(&format!("\nResume: {command}"));
+        }
+        if let (Some(from), Some(to), Some(id)) = (
+            meta["from_actor"].as_str(),
+            meta["to_actor"].as_str(),
+            meta["handoff_id"].as_str(),
+        ) {
+            suffix.push_str(&format!("\nAssignment: {from} -> {to} [{id}]"));
+        }
+    }
+    let mut rendered =
+        cmd::artifacts::write_artifact_or_stdout(args.output.as_deref(), body, json, meta)?;
+    rendered.push_str(&suffix);
+    Ok(rendered)
 }
 
 pub(super) fn handle_profile(

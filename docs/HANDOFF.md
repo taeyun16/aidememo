@@ -166,6 +166,9 @@ aidememo --json handoff send reviewer --from regent --allow-unregistered \
 - A configured client rejects handoff writes when the Primary is unavailable.
   Local installations can omit `--require-primary`. Explicit
   `AIDEMEMO_OFFLINE=1` selects local operation unless the flag is required.
+  `session handoff --dispatch` also sends to the configured Primary. The
+  preview without `--dispatch` reads local data. Any `--output` file is
+  written on the client.
 - After an uncertain remote send the CLI exits nonzero and `--json` prints
   `status=unknown`. Check the sender's outbox. Retry with the original
   arguments and key. A matching request returns the current assignment with
