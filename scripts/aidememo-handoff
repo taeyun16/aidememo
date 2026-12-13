@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Receive Regent handoffs through a private Rex Unix socket (Python 3.9+)."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import socketserver
+import subprocess
+import sys
+
+DEFAULT_SOCKET = Path.home() / ".aidememo/regent/handoff.sock"
+MAX_REQUEST = 128 * 1024
+
+
+def encode(value):
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode()
+
+
+def call(options, tool, **arguments):
+    # The bridge always operates on its own host. No inherited Primary, Rex
+    # scope, session or actor from the shell that launched it.
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments}}
+    proc = subprocess.run(
+        [options.binary, "--store", options.store, "mcp"],
+        input=encode(request), capture_output=True, timeout=15, check=True,
+        env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin",
+             "AIDEMEMO_OFFLINE": "1", "AIDEMEMO_REX_DISABLE": "1",
+             "HF_HUB_OFFLINE": "1", "RUST_LOG": "error"},
+    )
+    result = json.loads(proc.stdout)["result"]
+    if result.get("isError"):
+        raise ValueError("AideMemo rejected the operation. Check assignment status.")
+    return json.loads(result["content"][0]["text"])
+
+
+def dispatch(options, request):
+    def handoff(action, **args):
+        return call(options, "aidememo_handoff_inbox", actor_id=options.actor,
+                    action=action, **args)
+
+    def allowed(record):
+        return record["to_actor"] == options.actor and record.get("upstream_system") == "regent"
+
+    action = request["action"]
+    if action == "inbox":
+        rows = handoff("list", limit=1000)["assignments"]
+        return {"actor": options.actor, "assignments": [r for r in rows if allowed(r)]}
+    if action not in ("status", "accept", "heartbeat", "result", "return"):
+        raise ValueError("Unsupported handoff action")
+    hid = request["handoff_id"]
+    if not re.fullmatch(r"handoff-[0-9A-HJKMNP-TV-Z]{26}", hid):
+        raise ValueError("Invalid handoff ID")
+    record = handoff("status", handoff_id=hid)["assignment"]
+    if not allowed(record) or record["handoff_id"] != hid:
+        raise ValueError("Assignment unavailable for this receiver")
+    if action == "status":
+        return record
+    if action in ("accept", "heartbeat"):
+        packet = handoff(action, handoff_id=hid)
+        # A local session resume on the receiver would target the wrong store.
+        packet.pop("resume", None)
+        return packet
+
+    outcome = request["outcome"]
+    if outcome not in ("succeeded", "failed"):
+        raise ValueError("Invalid outcome")
+    if record.get("claim_id") or record["status"] not in ("accepted", "completed"):
+        raise ValueError("Requires an accepted handoff without a worker claim")
+    previous = record.get("result_fact_id")
+    if action == "result":
+        content = request["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Missing result text")
+        if record["status"] == "completed":
+            # Only the ledger can select the evidence to compare. Never write
+            # a candidate fact or expose its contents for a completed task.
+            if previous and record.get("outcome") == outcome:
+                fact = call(options, "aidememo_fact_get", id=previous,
+                            source_id=record.get("source_id"))
+                if (fact["content"] == content and fact.get("actor_id") == options.actor
+                        and fact.get("source_id") == record.get("source_id")
+                        and record["session_id"] in fact["entities"]):
+                    return record
+            raise ValueError("Handoff already completed with a different result")
+        # The store reuses the ID for identical content in this source even
+        # with similarity suggestions disabled. This covers a lost add reply.
+        fact = call(options, "aidememo_fact_add", content=content, actor_id=options.actor,
+                    source_id=record.get("source_id"), session_id=record["session_id"],
+                    dedup_check=False)
+        fact_id = fact["id"]
+    else:
+        fact_id = request["fact_id"]
+        if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", fact_id):
+            raise ValueError("Invalid result ID")
+    # A failed report leaves the handoff accepted. Replaying it must not
+    # increment the revision or change the original return time.
+    if previous == fact_id and record.get("outcome") == outcome:
+        return record
+    try:
+        return handoff("return", handoff_id=hid, outcome=outcome,
+                       result_fact_id=fact_id)["assignment"]
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Check status before retrying return {hid} {fact_id} --outcome {outcome}") from exc
+
+
+class Handler(socketserver.StreamRequestHandler):
+    timeout = 15
+
+    def handle(self):
+        try:
+            data = self.rfile.readline(MAX_REQUEST + 1)
+            if len(data) > MAX_REQUEST or not data.endswith(b"\n"):
+                raise ValueError("Invalid request size or framing")
+            response = {"ok": dispatch(self.server.options, json.loads(data))}
+        except ValueError as exc:
+            response = {"error": str(exc)}
+        except (OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+            response = {"error": "Handoff request failed. Check status before retrying."}
+        try:
+            self.wfile.write(encode(response))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The peer can retry after reconnecting.
+
+
+def serve(options):
+    os.umask(0o077)
+    path = options.socket
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.parent.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Use a private socket directory (mode 0700)")
+    if not options.store.is_file() or not options.binary.is_file():
+        raise ValueError("Missing store or aidememo executable")
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if path.is_socket():
+            path.unlink()
+        with socketserver.UnixStreamServer(str(path), Handler) as server:
+            server.options = options
+            server.serve_forever()
+
+
+def exchange(path, payload):
+    data = encode(payload)
+    if len(data) > MAX_REQUEST:
+        raise ValueError("Request exceeds 128 KiB")
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(55)
+        client.connect(str(path))
+        client.sendall(data)
+        with client.makefile("rb") as stream:
+            line = stream.readline()
+    if not line:
+        raise ValueError("Disconnected. Check status before retrying.")
+    response = json.loads(line)
+    if "error" in response:
+        raise ValueError(response["error"])
+    return response["ok"]
+
+
+def text(en, ko):
+    lang = os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG", "")
+    return ko if lang.lower().startswith("ko") else en
+
+
+def display(value):
+    # Assignment text is untrusted. Never let controls or newlines alter the menu.
+    return " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
+
+
+def choose(path, inbox):
+    rows = inbox["assignments"]
+    print(f'Regent · {display(inbox["actor"])} · {len(rows)}')
+    if not rows:
+        print(text("No open handoffs.", "진행할 인계가 없습니다."))
+        return
+    for number, row in enumerate(rows, 1):
+        if row.get("claim_id"):
+            label = text("Worker", "워커 담당")
+        elif row.get("outcome") == "failed":
+            label = text("Failed", "실패 보고")
+        elif row["status"] == "pending":
+            label = text("Pending", "수락 대기")
+        else:
+            label = text("Active", "진행 중")
+        focus = display(row.get("focus")) or "—"
+        if len(focus) > 80:
+            focus = focus[:79] + "…"
+        print(f'  {number}. [{label}] {focus} · {display(row["handoff_id"])[-8:]}')
+    choice = input(text("Task number (Enter to cancel) > ", "작업 번호 (Enter 취소) > ")).strip()
+    if not choice:
+        return
+    if not choice.isdecimal() or len(choice) > len(str(len(rows))) or not 1 <= int(choice) <= len(rows):
+        raise ValueError(text("Invalid task number", "목록에 없는 번호입니다."))
+    # Resolve against the displayed snapshot, even if another task arrives.
+    row = rows[int(choice) - 1]
+    hid = row["handoff_id"]
+    print(f'\n{display(row.get("from_actor"))} → {display(row["to_actor"])} · {display(hid)}')
+    print(display(row.get("focus")))
+    if row.get("done_when"):
+        print(text("Done when", "완료 조건"), "·", display(row["done_when"]))
+    if row.get("claim_id"):
+        print(text("Already claimed by a worker.", "워커가 담당 중인 작업입니다."))
+        return
+    if row["status"] == "pending":
+        actions = {"a": "accept"}
+        prompt = text("[a] Accept", "[a] 수락")
+    elif row["status"] == "accepted":
+        actions = {"r": "result", "f": "result"}
+        prompt = text("[r] Return success   [f] Report failure", "[r] 성공 반환   [f] 실패 보고")
+        if not row.get("outcome"):
+            actions["h"] = "heartbeat"
+            prompt += text("   [h] Heartbeat", "   [h] 진행 신호")
+    else:
+        return
+    key = input(prompt + text("   [Enter] Cancel > ", "   [Enter] 취소 > ")).strip().lower()
+    if not key:
+        return
+    if key not in actions:
+        raise ValueError(text("Invalid action", "목록에 없는 동작입니다."))
+    payload = {"action": actions[key], "handoff_id": hid}
+    if actions[key] == "result":
+        content = input(text("Result (one line) > ", "결과 (한 줄) > ")).strip()
+        if not content:
+            return
+        payload.update(content=content, outcome="failed" if key == "f" else "succeeded")
+    response = exchange(path, payload)
+    if key == "a":
+        print(text("Accepted.", "수락했습니다."))
+        # The full packet also suggests local session commands. This receiver
+        # keeps its own notes local, so only show the packet's evidence bullets.
+        for line in response.get("content", "").splitlines():
+            if line.startswith("- **"):
+                print("  " + display(line))
+        print(text("Run aidememo-handoff again to return your result.",
+                   "결과를 보낼 때 aidememo-handoff를 다시 실행하세요."))
+    elif key == "h":
+        print(text("Heartbeat recorded.", "진행 신호를 보냈습니다."))
+    elif key == "f":
+        print(text("Failure reported.", "실패를 보고했습니다."))
+    else:
+        print(text("Result returned.", "결과를 반환했습니다."))
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="Run without a command to select a handoff in a terminal.")
+    parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
+    commands = parser.add_subparsers(dest="action")
+    server = commands.add_parser("serve")
+    server.add_argument("--actor", required=True)
+    server.add_argument("--store", type=Path, required=True)
+    server.add_argument("--binary", type=Path, default=Path.home() / ".cargo/bin/aidememo")
+    commands.add_parser("inbox")
+    for name in ("status", "accept", "heartbeat", "result", "return"):
+        command = commands.add_parser(name)
+        command.add_argument("handoff_id")
+        if name in ("result", "return"):
+            command.add_argument("content" if name == "result" else "fact_id")
+            command.add_argument("--outcome", choices=["succeeded", "failed"], default="succeeded")
+    args = parser.parse_args()
+    if args.action == "serve":
+        return serve(args)
+    path = args.socket
+    del args.socket
+    if args.action is None:
+        inbox = exchange(path, {"action": "inbox"})
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return choose(path, inbox)
+        result = inbox
+    else:
+        result = exchange(path, vars(args))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(130)
+    except (OSError, ValueError) as error:
+        sys.exit(f"aidememo-handoff: {error}")

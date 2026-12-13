@@ -1,6 +1,6 @@
 use aidememo_core::{
-    AideMemo, AideMemoError, EntitySort, EntitySummary, FactListOpts, FactRecord, LintIssue,
-    ListOpts, WorkflowStartOpts,
+    AideMemo, AideMemoError, EntityInput, EntitySort, EntitySummary, EntityType, FactInput,
+    FactListOpts, FactRecord, FactType, LintIssue, ListOpts, WorkflowStartOpts,
 };
 use serde_json::{Value, json};
 
@@ -194,7 +194,10 @@ pub(super) fn tool_session_canvas(args: &Value, wiki: &AideMemo) -> Result<ToolC
     }))
 }
 
+#[derive(serde::Serialize)]
 pub(crate) struct AgentHandoffRequest {
+    #[serde(skip)]
+    pub(crate) idempotency_key: Option<String>,
     pub(crate) session: Option<String>,
     pub(crate) limit: usize,
     pub(crate) include_superseded: bool,
@@ -207,16 +210,20 @@ pub(crate) struct AgentHandoffRequest {
     pub(crate) to_profile: Option<String>,
     pub(crate) focus: Option<String>,
     pub(crate) done_when: Option<String>,
+    pub(crate) upstream_system: Option<String>,
     pub(crate) upstream_task_id: Option<String>,
     pub(crate) upstream_board_id: Option<String>,
     pub(crate) dispatch: bool,
+    pub(crate) auto_session: bool,
     pub(crate) target_host: Option<String>,
     pub(crate) target_rex_session: Option<String>,
     pub(crate) target_rex_tab: Option<String>,
     pub(crate) workspace_hint: Option<String>,
     pub(crate) git_base_commit: Option<String>,
     pub(crate) git_patch: Option<String>,
+    #[serde(skip)]
     pub(crate) missing_from_actor_msg: &'static str,
+    #[serde(skip)]
     pub(crate) missing_to_actor_msg: &'static str,
 }
 
@@ -240,6 +247,10 @@ impl AgentHandoffOutcome {
             json!(self.assignment.as_ref().map(|r| r.status.as_str())),
         );
         obj.insert("dispatched".into(), json!(self.assignment.is_some()));
+        obj.insert(
+            "replayed".into(),
+            json!(self.assignment.as_ref().is_some_and(|r| r.replayed)),
+        );
         obj.insert("session_id".into(), json!(self.artifact.session_id));
         obj.insert("topic".into(), json!(self.artifact.topic));
         obj.insert("source_id".into(), json!(self.req.source_id));
@@ -260,6 +271,33 @@ impl AgentHandoffOutcome {
         obj.insert("to_actor".into(), json!(self.req.to_actor));
         obj.insert("focus".into(), json!(self.req.focus));
         obj.insert("done_when".into(), json!(self.req.done_when));
+        obj.insert(
+            "upstream_system".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_system.as_ref())
+                    .or(self.req.upstream_system.as_ref())
+            ),
+        );
+        obj.insert(
+            "upstream_task_id".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_task_id.as_ref())
+                    .or(self.req.upstream_task_id.as_ref())
+            ),
+        );
+        obj.insert(
+            "upstream_board_id".into(),
+            json!(
+                self.assignment
+                    .as_ref()
+                    .and_then(|a| a.upstream_board_id.as_ref())
+                    .or(self.req.upstream_board_id.as_ref())
+            ),
+        );
         obj.insert("fact_count".into(), json!(self.artifact.fact_count));
         obj.insert(
             "resume".into(),
@@ -281,8 +319,97 @@ impl AgentHandoffOutcome {
 
 pub(crate) fn execute_agent_handoff(
     wiki: &AideMemo,
-    req: AgentHandoffRequest,
+    mut req: AgentHandoffRequest,
 ) -> Result<AgentHandoffOutcome, AideMemoError> {
+    let actors = if req.dispatch {
+        let from = req
+            .from_actor
+            .clone()
+            .ok_or_else(|| AideMemoError::InvalidInput(req.missing_from_actor_msg.into()))?;
+        let to = req
+            .to_actor
+            .clone()
+            .ok_or_else(|| AideMemoError::InvalidInput(req.missing_to_actor_msg.into()))?;
+        handoff::validate_actor("from_actor", &from)?;
+        handoff::validate_actor("to_actor", &to)?;
+        Some((from, to))
+    } else {
+        None
+    };
+    let request = if let Some(key) = &req.idempotency_key {
+        if !req.dispatch
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+        {
+            return Err(AideMemoError::InvalidInput(
+                "idempotency_key requires dispatch and 1-128 bytes without control characters"
+                    .into(),
+            ));
+        }
+        Some(handoff::RequestFingerprint::new(
+            (&req.source_id, &req.from_actor, key.trim()),
+            &req,
+        )?)
+    } else {
+        None
+    };
+    let _lock = request
+        .as_ref()
+        .map(|_| handoff::lock_dispatch(wiki))
+        .transpose()?;
+    let existing = request
+        .as_ref()
+        .map(|r| r.lookup(wiki))
+        .transpose()?
+        .flatten();
+    if let Some(record) = &existing {
+        req.session = Some(record.session_id.clone());
+    }
+    if req.session.as_deref().is_none_or(|s| s.trim().is_empty()) && req.auto_session {
+        if req
+            .source_id
+            .as_deref()
+            .is_some_and(|s| s.contains(aidememo_core::types::LINKED_SOURCE_DELIM))
+        {
+            return Err(AideMemoError::InvalidInput(
+                "auto_session requires a single write source".into(),
+            ));
+        }
+        let session_name = format!("session-{}", aidememo_core::ulid::Ulid::new());
+        let topic = req
+            .focus
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                req.to_actor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|actor| format!("Handoff to {actor}"))
+            })
+            .unwrap_or_else(|| "Handoff session".to_string());
+        let session_entity_id = wiki.entity_add(EntityInput {
+            name: session_name.clone(),
+            entity_type: Some(EntityType::parse("session")),
+            source_page: Some(topic.clone()),
+            ..Default::default()
+        })?;
+        if let Some(sid) = req.source_id.as_deref() {
+            wiki.fact_add(FactInput {
+                content: format!("Session {session_name} started: {topic}"),
+                fact_type: Some(FactType::Question),
+                entity_ids: Some(vec![session_entity_id]),
+                tags: Some(vec!["session-start".to_string()]),
+                source_id: Some(sid.to_string()),
+                actor_id: req.from_actor.clone(),
+                ..Default::default()
+            })?;
+        }
+        req.session = Some(session_name);
+    }
     let artifact = artifacts::agent_handoff(
         wiki,
         req.session.as_deref(),
@@ -300,18 +427,13 @@ pub(crate) fn execute_agent_handoff(
             source_id: req.source_id.as_deref(),
         },
     )?;
-    let assignment = if req.dispatch {
-        let from_actor = req
-            .from_actor
-            .clone()
-            .ok_or_else(|| AideMemoError::InvalidInput(req.missing_from_actor_msg.to_string()))?;
-        let to_actor = req
-            .to_actor
-            .clone()
-            .ok_or_else(|| AideMemoError::InvalidInput(req.missing_to_actor_msg.to_string()))?;
+    let assignment = if existing.is_some() {
+        existing
+    } else if let Some((from_actor, to_actor)) = actors {
         Some(handoff::dispatch(
             wiki,
             handoff::NewHandoffAssignment {
+                request,
                 session_id: artifact.session_id.clone(),
                 source_id: req.source_id.clone(),
                 from_actor,
@@ -322,10 +444,7 @@ pub(crate) fn execute_agent_handoff(
                 to_profile: req.to_profile.clone(),
                 focus: req.focus.clone(),
                 done_when: req.done_when.clone(),
-                upstream_system: req
-                    .upstream_task_id
-                    .as_ref()
-                    .map(|_| "hermes_kanban".to_string()),
+                upstream_system: req.upstream_system.clone(),
                 upstream_task_id: req.upstream_task_id.clone(),
                 upstream_board_id: req.upstream_board_id.clone(),
                 target_host: req.target_host.clone(),
@@ -475,7 +594,7 @@ fn run_handoff_rex_post_actions(
                     .workspace_hint
                     .as_deref()
                     .map(std::path::PathBuf::from),
-                kanban_task: assignment.upstream_task_id.clone(),
+                kanban_task: assignment.hermes_task(),
                 via: Some(spawn_mode.to_string()),
                 rex_host: eff_host,
                 rex_session: eff_session,
@@ -508,12 +627,31 @@ pub(super) fn tool_agent_handoff(args: &Value, wiki: &AideMemo) -> Result<ToolCa
         arg_trimmed_str(args, "to_profile"),
     )
     .map_err(|e| e.to_string())?;
+    // The stdio adapter injects its caller's session. Never borrow an HTTP server's shell.
+    let session = arg_trimmed_str(args, "session").or_else(|| arg_trimmed_str(args, "session_id"));
+    let auto_session = arg_bool(args, "auto_session", false);
+    if session.is_none() && !auto_session {
+        return Err("handoff requires session or auto_session".into());
+    }
     let routing = resolve_handoff_routing(args)?;
-
+    let (upstream_system, upstream_task_id, upstream_board_id) = handoff::resolve_upstream(
+        arg_trimmed_str(args, "upstream_system"),
+        arg_trimmed_str(args, "upstream_task_id"),
+        arg_trimmed_str(args, "upstream_board_id"),
+        arg_trimmed_str(args, "kanban_task"),
+        arg_trimmed_str(args, "kanban_board"),
+    );
     let req = AgentHandoffRequest {
-        session: arg_trimmed_str(args, "session")
-            .or_else(|| arg_trimmed_str(args, "session_id"))
-            .map(str::to_string),
+        idempotency_key: args
+            .get("idempotency_key")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or("idempotency_key must be a string")
+            })
+            .transpose()?,
+        session: session.map(str::to_string),
         limit: arg_usize(args, "limit", 40),
         include_superseded: arg_bool(args, "include_superseded", false),
         source_id: mcp_source_id(args),
@@ -525,13 +663,11 @@ pub(super) fn tool_agent_handoff(args: &Value, wiki: &AideMemo) -> Result<ToolCa
         to_profile,
         focus: arg_trimmed_str(args, "focus").map(str::to_string),
         done_when: arg_trimmed_str(args, "done_when").map(str::to_string),
-        upstream_task_id: arg_trimmed_str(args, "kanban_task")
-            .map(str::to_string)
-            .or_else(|| clean_env("HERMES_KANBAN_TASK")),
-        upstream_board_id: arg_trimmed_str(args, "kanban_board")
-            .map(str::to_string)
-            .or_else(|| clean_env("HERMES_KANBAN_BOARD")),
+        upstream_system,
+        upstream_task_id,
+        upstream_board_id,
         dispatch: arg_bool(args, "dispatch", false),
+        auto_session,
         target_host: routing.target_host.clone(),
         target_rex_session: routing.target_rex_session.clone(),
         target_rex_tab: routing.target_rex_tab.clone(),
@@ -552,7 +688,9 @@ pub(super) fn tool_agent_handoff(args: &Value, wiki: &AideMemo) -> Result<ToolCa
             serde_json::to_value(sel).unwrap_or(Value::Null),
         );
     }
-    if let Some(ref assignment) = outcome.assignment {
+    if let Some(ref assignment) = outcome.assignment
+        && !assignment.replayed
+    {
         run_handoff_rex_post_actions(args, wiki, assignment, &routing, &mut meta)?;
     }
     json_result(&meta)
@@ -601,15 +739,24 @@ fn handoff_inbox_board(
     let source_id = mcp_source_id(args);
     let stale_after = arg_str(args, "stale_after").unwrap_or("1h");
     let stale_after_ms = crate::parse_duration_to_ms(stale_after).map_err(|e| e.to_string())?;
-    let board = handoff::board(
+    let mut board = handoff::board(
         wiki,
         actor_id,
         source_id.as_deref(),
+        arg_trimmed_str(args, "upstream_system"),
         stale_after_ms,
         arg_bool(args, "include_completed", false),
         arg_usize(args, "limit", 50),
     )
     .map_err(|e| e.to_string())?;
+    if arg_bool(args, "compact", false) {
+        for item in &mut board.assignments {
+            item.assignment.request = None;
+            item.assignment.git_patch = None;
+            item.assignment.git_base_commit = None;
+            item.assignment.workspace_hint = None;
+        }
+    }
     serde_json::to_value(board).map_err(|e| e.to_string())
 }
 
@@ -696,13 +843,6 @@ pub(super) fn tool_handoff_inbox(args: &Value, wiki: &AideMemo) -> Result<ToolCa
     };
     let payload_val = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
     json_result(&payload_val)
-}
-
-fn clean_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 pub(crate) fn handoff_assignment_packet(

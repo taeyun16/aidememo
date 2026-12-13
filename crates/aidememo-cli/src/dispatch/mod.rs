@@ -144,7 +144,7 @@ fn dispatch_workflow(
 ) -> Result<String, AideMemoError> {
     match command {
         Command::Session(sub) => session::handle_session(store_path, config, sub, json),
-        Command::Handoff(sub) => handoff::handle_handoff(store_path, config, sub, json),
+        Command::Handoff(sub) => handoff::handle_handoff(store_path, config, *sub, json),
         Command::Workflow(sub) => session::handle_workflow(store_path, config, sub, json),
         Command::Profile(sub) => session::handle_profile(store_path, config, sub, json),
         Command::Pending(sub) => cmd::pending::run_pending(sub, store_path, config, json),

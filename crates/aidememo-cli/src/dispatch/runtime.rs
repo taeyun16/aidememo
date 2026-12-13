@@ -20,17 +20,47 @@ where
     f(&mut wiki)
 }
 
+fn is_remote_write_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "aidememo_fact_add"
+            | "aidememo_fact_add_many"
+            | "aidememo_fact_edit"
+            | "aidememo_fact_pin"
+            | "aidememo_fact_supersede"
+            | "aidememo_fact_archive"
+            | "aidememo_fact_delete"
+            | "aidememo_workflow_start"
+            | "aidememo_handoff"
+            | "aidememo_extract"
+            | "aidememo_entity_describe"
+            | "aidememo_feedback"
+            | "aidememo_analytics_rebuild"
+    )
+}
+
 pub(super) fn try_daemon_tool(
     path: &Path,
     config: &Config,
     tool: &str,
     args: serde_json::Value,
 ) -> Option<Result<String, AideMemoError>> {
-    if let Some(primary_url) = crate::cmd::rex::active_primary_endpoint(config) {
+    let primary = if crate::cmd::rex::cluster::is_session_fact(tool, &args) {
+        match crate::cmd::rex::cluster::session_primary(config, false) {
+            Ok(url) => url,
+            Err(err) => return Some(Err(err)),
+        }
+    } else {
+        crate::cmd::rex::active_primary_endpoint(config)
+    };
+    if let Some(primary_url) = primary {
         tracing::debug!(primary = %primary_url, tool, "routing CLI tool via Rex Primary");
-        match crate::call_daemon_tool(&primary_url, tool, args.clone()) {
+        match crate::call_primary_tool(&primary_url, tool, args.clone()) {
             Ok(output) => return Some(Ok(output)),
             Err(err) => {
+                if is_remote_write_tool(tool) || matches!(err, AideMemoError::InvalidInput(_)) {
+                    return Some(Err(err));
+                }
                 tracing::warn!(
                     primary = %primary_url,
                     tool,

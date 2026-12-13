@@ -988,3 +988,108 @@ fn doctor_human_output_includes_agent_section() {
         &["claude", "hermes", "openclaw", "codex", "cursor", "legend:"],
     );
 }
+
+#[test]
+fn handoff_send_supports_unregistered_actor_auto_session_and_upstream_metadata() {
+    let c = TestCtx::with_store("regent-handoff.sqlite");
+
+    // Without --allow-unregistered, an ad-hoc actor is still rejected.
+    let rejected = c.serr(
+        &[("AIDEMEMO_ACTOR_ID", "regent")],
+        "handoff send ad-hoc-reviewer",
+        &["--auto-session", "--focus", "Should fail"],
+    );
+    let stderr = err_str(&rejected);
+    assert!(stderr.contains("is not connected"), "stderr: {stderr}");
+
+    // Combining --allow-unregistered with --rex-spawn fails closed.
+    let spawn_err = c.serr(
+        &[("AIDEMEMO_ACTOR_ID", "regent")],
+        "handoff send ad-hoc-reviewer",
+        &[
+            "--allow-unregistered",
+            "--auto-session",
+            "--rex-spawn",
+            "window",
+        ],
+    );
+    let spawn_stderr = err_str(&spawn_err);
+    assert!(
+        spawn_stderr.contains("--rex-spawn requires a registered agent installation"),
+        "stderr: {spawn_stderr}"
+    );
+
+    // Full ad-hoc dispatch on an unbound tab with --allow-unregistered, --auto-session, and generic --upstream-*.
+    let send_args = [
+        "--allow-unregistered",
+        "--auto-session",
+        "--from",
+        "regent",
+        "--source-id",
+        "rex-tab:window:9",
+        "--focus",
+        "Verify mobile handoff",
+        "--done-when",
+        "Fact recorded and returned",
+        "--upstream-system",
+        "regent",
+        "--upstream-task-id",
+        "macbook-pro::window:9",
+        "--upstream-board-id",
+        "fleet-1",
+        "--rex-session",
+        "session:1",
+        "--rex-tab",
+        "window:9",
+    ];
+    let sent = c.sjson(&[], "handoff send ad-hoc-reviewer", &send_args);
+    let hid = sent["handoff_id"].as_str().expect("handoff_id");
+    let sid = sent["session_id"].as_str().expect("session_id");
+    assert!(sid.starts_with("session-"), "unexpected session_id: {sid}");
+    assert_eq!(sent["from_actor"].as_str(), Some("regent"));
+    assert_eq!(sent["to_actor"].as_str(), Some("ad-hoc-reviewer"));
+    assert_eq!(sent["to_agent"].as_str(), Some("manual"));
+    assert_eq!(sent["source_id"].as_str(), Some("rex-tab:window:9"));
+    assert_eq!(sent["upstream_system"].as_str(), Some("regent"));
+    assert_eq!(
+        sent["upstream_task_id"].as_str(),
+        Some("macbook-pro::window:9")
+    );
+    assert_eq!(sent["upstream_board_id"].as_str(), Some("fleet-1"));
+    assert_eq!(sent["target_rex_session"].as_str(), Some("session:1"));
+    assert_eq!(sent["target_rex_tab"].as_str(), Some("window:9"));
+
+    let board = c.sjson(
+        &[],
+        "handoff board --actor-id ad-hoc-reviewer --stale-after 1h",
+        &[],
+    );
+    assert_eq!(board["lanes"]["ready"], 1);
+    assert_eq!(board["assignments"][0]["lifecycle_owner"], "regent");
+
+    // Target ad-hoc actor can accept, record a scoped fact, and return evidence.
+    let acc = c.sjson(
+        &[("AIDEMEMO_ACTOR_ID", "ad-hoc-reviewer")],
+        "handoff accept",
+        &[hid],
+    );
+    assert_eq!(acc["assignment"]["status"], "accepted");
+
+    let fact = c.sjson(
+        &[
+            ("AIDEMEMO_SESSION_ID", sid),
+            ("AIDEMEMO_SOURCE_ID", "rex-tab:window:9"),
+            ("AIDEMEMO_ACTOR_ID", "ad-hoc-reviewer"),
+        ],
+        "fact add --entities Release --type note --source-id rex-tab:window:9",
+        &["Mobile handoff verified"],
+    );
+    let rfid = fact["id"].as_str().expect("result fact id");
+    let ret = c.sjson(
+        &[("AIDEMEMO_ACTOR_ID", "ad-hoc-reviewer")],
+        "handoff return --outcome succeeded",
+        &["--result-fact-id", rfid, hid],
+    );
+    assert_eq!(ret["status"], "completed");
+    assert_eq!(ret["outcome"], "succeeded");
+}

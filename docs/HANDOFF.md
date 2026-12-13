@@ -147,6 +147,105 @@ aidememo rex sync
 See [`Rex Memory Layer`](REX.md) for the full 4-tier topology (`Host -> Session
 -> Tab -> Pane`) and `git worktree` parallel editing guidelines.
 
+## Regent and remote handoffs
+
+Upgrade the Primary, client CLI and Regent together. Earlier MCP servers may
+ignore retry keys. On a client, set up the Primary with `rex join` or use
+`AIDEMEMO_PRIMARY_URL` and `AIDEMEMO_PRIMARY_TOKEN_FILE`. Health probes and
+Primary tool calls use the same token.
+
+```bash
+# Generate once per assignment. Keep this value if the response is lost.
+request_id=$(uuidgen)
+aidememo --json handoff send reviewer --from regent --allow-unregistered \
+  --auto-session --source-id rex-tab:w1 --upstream-system regent \
+  --upstream-task-id 'host::w1' --focus 'Review cache changes' \
+  --require-primary --idempotency-key "$request_id"
+```
+
+- A configured client rejects handoff writes when the Primary is unavailable.
+  Local installations can omit `--require-primary`. Explicit
+  `AIDEMEMO_OFFLINE=1` selects local operation unless the flag is required.
+  `session handoff --dispatch` also sends to the configured Primary. The
+  preview without `--dispatch` reads local data. Any `--output` file is
+  written on the client.
+- After an uncertain remote send the CLI exits nonzero and `--json` prints
+  `status=unknown`. Check the sender's outbox. Retry with the original
+  arguments and key. A matching request returns the current assignment with
+  `replayed=true` and skips Rex wake and spawn. Verify the pane separately.
+- Keys are scoped to the store, source and sending actor. The same key with
+  changed assignment content in that scope is rejected. Use a fresh key for
+  each new assignment, even on the same workstream. MCP accepts
+  `idempotency_key` on `aidememo_handoff` with `dispatch=true`.
+- The receiver can run the resume command from `handoff accept` while online
+  without syncing first. When the configured Primary is unreachable, session
+  resume and session-bound fact writes fail. Reconnect and retry the operation
+  with the same session. This includes MCP batches with a session on any item.
+  Notes without a session can still fall back to the local store.
+- For a smaller board response, call `aidememo_handoff_inbox` with
+  `{"action":"board","upstream_system":"regent","compact":true}`.
+  The server filters before applying the limit and omits patches, base
+  commits, workspace paths and request hashes.
+
+### Private Regent receiver over Rex
+
+To keep normal notes local, install `scripts/aidememo-handoff` in
+`~/.local/bin` on both hosts. The sender needs the AideMemo CLI in
+`~/.cargo/bin`. Both hosts need Python 3.9+ and a private socket directory
+(`mkdir -p -m 700 ~/.aidememo/regent`). Start these two long-running commands
+on the sender, replacing the Rex host and session with the receiver's values.
+
+```bash
+aidememo-handoff serve --actor air --store "$HOME/.aidememo/store.sqlite"
+rex -S receiver-host forward new -s Regent \
+  -R "~/.aidememo/regent/handoff.sock:$HOME/.aidememo/regent/handoff.sock"
+```
+
+Use a process supervisor to restart both commands after login. Access to the
+private socket grants access to Regent assignments for the configured actor,
+including their session context on acceptance. Only forward it to a trusted
+account. The receiver has no general memory or sync methods. No Primary URL,
+token, `rex join` or `rex sync` is needed.
+
+Send to `air` in Regent. In a terminal on the receiver, run
+`aidememo-handoff` with no arguments. Select a task number, check the sender,
+focus and completion criteria, then enter an action. Press Enter on an empty
+line to cancel. The number refers to the task in the displayed list even if
+another assignment arrives. Reopen the menu to see newer tasks.
+
+| Key | Action |
+| --- | --- |
+| `a` | Accept a pending assignment |
+| `h` | Record progress on an active assignment |
+| `r` | Enter a one-line result and return success |
+| `f` | Enter a one-line failure report |
+
+Run the command again when ready to report progress or a result. The menu
+uses Korean in a Korean locale. With redirected input or output, the default
+command prints the inbox as JSON and performs no writes. For scripts and
+multiline results, use the explicit commands with the full ID.
+
+```bash
+aidememo-handoff inbox
+aidememo-handoff accept "$id"
+aidememo-handoff heartbeat "$id"
+aidememo-handoff result "$id" "Verified the cache change"
+aidememo-handoff status "$id"
+```
+
+The sender records the result in the assigned session and returns the fact
+ID to Regent. Use `--outcome failed` to report a failed attempt. If the
+connection drops, check `aidememo-handoff status "$id"`. You can repeat the
+same `result` command with the same text and outcome. If only the evidence
+was saved, the store reuses its ID and the receiver finishes the return.
+Replaying the current result preserves the revision and return time. A
+completed handoff rejects different text or a different outcome. A failed
+handoff stays open for a new report or a later success.
+
+If you know the fact ID, you can also retry
+`aidememo-handoff return "$id" "$fact_id"` with the same outcome. Use the
+ID if a privacy filter changed the stored text.
+
 ## What stays the same
 
 | Stays with the workflow | Changes with the worker |

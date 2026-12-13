@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+// A loopback URL can be a Rex reverse forward. Establishing the relay alone
+// can take over 600 ms, even with a healthy Primary on the other end.
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROMOTE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const TUNNEL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -77,29 +79,81 @@ struct MetricOverrideEntry {
     pane_count: Option<usize>,
 }
 
+fn configured_primary(config: &Config) -> Option<String> {
+    env_nonempty("AIDEMEMO_PRIMARY_URL")
+        .or_else(|| {
+            config
+                .rex
+                .role
+                .eq_ignore_ascii_case("client")
+                .then(|| config.rex.primary_url.trim().to_string())
+        })
+        .map(|url| url.trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+}
+
 pub fn active_primary_endpoint(config: &Config) -> Option<String> {
     if is_offline() {
         return None;
     }
-    if let Some(env_url) = env_nonempty("AIDEMEMO_PRIMARY_URL") {
-        let url = env_url.trim_end_matches('/');
-        let tok = resolve_token_for_url(url);
-        if probe_health_url(url, tok.as_deref()) {
-            return Some(url.to_string());
-        }
-    }
-    if !config.rex.role.eq_ignore_ascii_case("client") {
-        return None;
-    }
-    let url = config.rex.primary_url.trim().trim_end_matches('/');
-    if url.is_empty() {
-        return None;
-    }
-    let token = resolve_token_for_url(url);
-    probe_health_url(url, token.as_deref()).then(|| url.to_string())
+    let url = configured_primary(config)?;
+    probe_health_url(&url, resolve_token_for_url(&url).as_deref()).then_some(url)
 }
 
-fn resolve_token_for_url(url: &str) -> Option<String> {
+/// Keep the ledger target even when the server is asleep. The worker can
+/// supply its own token file and will contact this endpoint directly.
+pub(crate) fn handoff_target(
+    config: &Config,
+    required: bool,
+) -> Result<Option<String>, AideMemoError> {
+    let offline = is_offline();
+    if !offline && let Some(url) = configured_primary(config) {
+        return Ok(Some(url));
+    }
+    if required || (!offline && config.rex.role.eq_ignore_ascii_case("client")) {
+        return Err(AideMemoError::InvalidInput(
+            "this operation requires an online Primary".into(),
+        ));
+    }
+    Ok(None)
+}
+
+/// Session results must reach the same store as their assignment. A batch
+/// containing even one session-bound item must stay together.
+pub(crate) fn is_session_fact(tool: &str, args: &serde_json::Value) -> bool {
+    let has_session = |value: &serde_json::Value| {
+        value["session_id"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    match tool {
+        "aidememo_fact_add" => has_session(args),
+        "aidememo_fact_add_many" => {
+            has_session(args)
+                || args["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(has_session))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn session_primary(
+    config: &Config,
+    required: bool,
+) -> Result<Option<String>, AideMemoError> {
+    let target = handoff_target(config, required)?;
+    if let Some(url) = &target
+        && !probe_health_url(url, resolve_token_for_url(url).as_deref())
+    {
+        return Err(AideMemoError::InvalidInput(
+            "Primary unavailable, no local fallback for this session operation".into(),
+        ));
+    }
+    Ok(target)
+}
+
+pub(crate) fn resolve_token_for_url(url: &str) -> Option<String> {
     env_nonempty("AIDEMEMO_MCP_AUTH_TOKEN")
         .or_else(|| {
             env_nonempty("AIDEMEMO_PRIMARY_TOKEN_FILE")
@@ -798,8 +852,11 @@ fn wait_for_health(
     timeout: Duration,
 ) -> Result<bool, AideMemoError> {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if probe_health_url(url, token) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        if probe_health_with_timeout(url, token, remaining.min(HEALTH_PROBE_TIMEOUT)) {
             return Ok(true);
         }
         if let Some(ref mut ch) = child
@@ -928,8 +985,12 @@ fn count_peer_hosts(hosts: &[serde_json::Value], local_host_id: Option<&str>) ->
 }
 
 fn probe_health_url(base_url: &str, token: Option<&str>) -> bool {
+    probe_health_with_timeout(base_url, token, HEALTH_PROBE_TIMEOUT)
+}
+
+fn probe_health_with_timeout(base_url: &str, token: Option<&str>, timeout: Duration) -> bool {
     let endpoint = format!("{}/health", base_url.trim_end_matches('/'));
-    let mut req = ureq::get(&endpoint).timeout(HEALTH_PROBE_TIMEOUT);
+    let mut req = ureq::get(&endpoint).timeout(timeout);
     if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
