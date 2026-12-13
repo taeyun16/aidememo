@@ -69,21 +69,38 @@ def dispatch(options, request):
     outcome = request["outcome"]
     if outcome not in ("succeeded", "failed"):
         raise ValueError("Invalid outcome")
+    if record.get("claim_id") or record["status"] not in ("accepted", "completed"):
+        raise ValueError("Requires an accepted handoff without a worker claim")
+    previous = record.get("result_fact_id")
     if action == "result":
-        if record["status"] != "accepted" or record.get("claim_id"):
-            raise ValueError("Requires an accepted handoff without a worker claim")
         content = request["content"]
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Missing result text")
-        # Only server-side assignment data can select the target session.
+        if record["status"] == "completed":
+            # Only the ledger can select the evidence to compare. Never write
+            # a candidate fact or expose its contents for a completed task.
+            if previous and record.get("outcome") == outcome:
+                fact = call(options, "aidememo_fact_get", id=previous,
+                            source_id=record.get("source_id"))
+                if (fact["content"] == content and fact.get("actor_id") == options.actor
+                        and fact.get("source_id") == record.get("source_id")
+                        and record["session_id"] in fact["entities"]):
+                    return record
+            raise ValueError("Handoff already completed with a different result")
+        # The store reuses the ID for identical content in this source even
+        # with similarity suggestions disabled. This covers a lost add reply.
         fact = call(options, "aidememo_fact_add", content=content, actor_id=options.actor,
                     source_id=record.get("source_id"), session_id=record["session_id"],
                     dedup_check=False)
         fact_id = fact["id"]
     else:
         fact_id = request["fact_id"]
-        if record.get("claim_id") or not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", fact_id):
-            raise ValueError("Invalid result or active worker claim")
+        if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", fact_id):
+            raise ValueError("Invalid result ID")
+    # A failed report leaves the handoff accepted. Replaying it must not
+    # increment the revision or change the original return time.
+    if previous == fact_id and record.get("outcome") == outcome:
+        return record
     try:
         return handoff("return", handoff_id=hid, outcome=outcome,
                        result_fact_id=fact_id)["assignment"]
@@ -104,7 +121,10 @@ class Handler(socketserver.StreamRequestHandler):
             response = {"error": str(exc)}
         except (OSError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
             response = {"error": "Handoff request failed. Check status before retrying."}
-        self.wfile.write(encode(response))
+        try:
+            self.wfile.write(encode(response))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The peer can retry after reconnecting.
 
 
 def serve(options):

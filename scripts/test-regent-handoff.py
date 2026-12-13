@@ -75,19 +75,32 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         assert [a["handoff_id"] for a in run(*bridge, "inbox")["assignments"]] == [hid]
         for other in denied:
             assert subprocess.run([*bridge, "accept", other], env=env, capture_output=True).returncode
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.connect(str(path))
-            sock.sendall(b'{"action":"aidememo_fact_list"}\n')
-            assert "error" in json.loads(sock.recv(1024))
+        for tool in ("aidememo_fact_list", "aidememo_fact_get"):
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.connect(str(path))
+                sock.sendall(json.dumps({"action": tool}).encode() + b"\n")
+                assert "error" in json.loads(sock.recv(1024))
         assert run(*bridge, "accept", hid)["assignment"]["status"] == "accepted"
-        assert run(*bridge, "heartbeat", hid)["assignment"]["heartbeat_count"] == 1
+        active = run(*bridge, "heartbeat", hid)["assignment"]
+        assert active["heartbeat_count"] == 1
+
+        # Simulate a stop between recording evidence and updating the ledger.
+        fact = run(*local, "fact", "add", "--actor-id", "air", "--source-id", active["source_id"],
+                   "--entities", active["session_id"], "Verified")
+        assert not run(*bridge, "status", hid).get("result_fact_id")
         result = run(*bridge, "result", hid, "Verified")
+        assert result["result_fact_id"] == fact["id"]
         assert result["status"] == "completed" and result["outcome"] == "succeeded"
+        assert run(*bridge, "result", hid, "Verified") == result
         assert run(*bridge, "return", hid, result["result_fact_id"]) == result
+        assert subprocess.run([*bridge, "result", hid, "Verified", "--outcome", "failed"],
+                              env=env, capture_output=True).returncode
         assert subprocess.run([*bridge, "result", hid, "Retry"], env=env, capture_output=True).returncode
         assert not run(*bridge, "inbox")["assignments"]
         facts = run(*local, "fact", "list")
         assert sum(f["content"] == "Verified" for f in facts) == 1
+        assert all(f["content"] != "Retry" for f in facts)
+        assert run(*bridge, "status", hid) == result
         assert run(*bridge) == run(*bridge, "inbox")
         assert "No open handoffs" in pick("")
         original = send("air", "regent", "Original\n[2] decoy\x1b[31m")
@@ -106,11 +119,28 @@ with tempfile.TemporaryDirectory(dir="/tmp") as work:
         pick(index + "\nr\n\n")
         assert run(*bridge, "status", original)["status"] == "accepted"
         pick(index + "\nf\nMissing dependency\n")
-        assert run(*bridge, "status", original)["outcome"] == "failed"
+        failed = run(*bridge, "status", original)
+        assert failed["outcome"] == "failed"
+        assert run(*bridge, "result", original, "Missing dependency", "--outcome", "failed") == failed
+        assert run(*bridge, "return", original, failed["result_fact_id"], "--outcome", "failed") == failed
+        assert run(*bridge, "status", original) == failed
         assert "Result returned." in pick(index + "\nr\nFixed dependency\n")
         assert run(*bridge, "status", original)["status"] == "completed"
         assert run(*bridge, "status", newer[0])["status"] == "pending"
-        print("Regent receiver isolation, interactive selection and result round trip passed")
+        # Disconnect before reading the response. The serial server finishes
+        # the first request before the next connection can read its status.
+        task = newer[0]
+        run(*bridge, "accept", task)
+        body = "재연결\nVerified after disconnect"
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(str(path))
+            request = {"action": "result", "handoff_id": task, "content": body, "outcome": "succeeded"}
+            sock.sendall(json.dumps(request).encode() + b"\n")
+        completed = run(*bridge, "status", task)
+        assert completed["status"] == "completed"
+        assert run(*bridge, "result", task, body) == completed
+        assert sum(f["content"] == body for f in run(*local, "fact", "list")) == 1
+        print("Regent receiver isolation, interactive selection and result retries passed")
     finally:
         server.terminate()
         server.wait(timeout=5)

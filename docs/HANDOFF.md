@@ -231,10 +231,17 @@ aidememo-handoff status "$id"
 ```
 
 The sender records the result in the assigned session and returns the fact
-ID to Regent. Use `--outcome failed` to report a failed attempt. If a response
-is lost, check status before retrying. Recording evidence and returning it are
-separate writes. If a return fails with a known fact ID, retry only
-`aidememo-handoff return "$id" "$fact_id"` with the same outcome.
+ID to Regent. Use `--outcome failed` to report a failed attempt. If the
+connection drops, check `aidememo-handoff status "$id"`. You can repeat the
+same `result` command with the same text and outcome. If only the evidence
+was saved, the store reuses its ID and the receiver finishes the return.
+Replaying the current result preserves the revision and return time. A
+completed handoff rejects different text or a different outcome. A failed
+handoff stays open for a new report or a later success.
+
+If you know the fact ID, you can also retry
+`aidememo-handoff return "$id" "$fact_id"` with the same outcome. Use the
+ID if a privacy filter changed the stored text.
 
 ## What stays the same
 
