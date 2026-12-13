@@ -356,7 +356,17 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<(String, Vec<u8
     Some((head, body))
 }
 
-fn spawn_mock_primary<F>(mut handler: F) -> MockPrimaryGuard
+fn spawn_mock_primary<F>(handler: F) -> MockPrimaryGuard
+where
+    F: FnMut(&Value) -> MockMcpReply + Send + 'static,
+{
+    spawn_primary_with_health_delay(std::time::Duration::ZERO, handler)
+}
+
+fn spawn_primary_with_health_delay<F>(
+    delay: std::time::Duration,
+    mut handler: F,
+) -> MockPrimaryGuard
 where
     F: FnMut(&Value) -> MockMcpReply + Send + 'static,
 {
@@ -379,6 +389,7 @@ where
             };
             let first_line = head.lines().next().unwrap_or("");
             if first_line.starts_with("GET /health") {
+                std::thread::sleep(delay);
                 let body = br#"{"ok":true}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -772,4 +783,40 @@ fn mcp_result_is_error_causes_nonzero_cli_exit_and_unregistered_text_uses_accept
         reg_txt.contains("Show: aidememo handoff show "),
         "stdout={reg_txt}"
     );
+}
+
+#[test]
+fn slow_rex_forward_keeps_handoff_and_evidence_on_primary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("replica.sqlite");
+    let primary = spawn_primary_with_health_delay(std::time::Duration::from_millis(650), |req| {
+        let payload = match req["params"]["name"].as_str().unwrap() {
+            "aidememo_handoff_inbox" => serde_json::json!({"assignment":{"status":"accepted"}}),
+            "aidememo_fact_add" => serde_json::json!({"id":"remote-evidence"}),
+            _ => return MockMcpReply::Status(400, "unexpected tool"),
+        };
+        MockMcpReply::Json(serde_json::json!({"jsonrpc":"2.0","id":req["id"],
+            "result":{"content":[{"type":"text","text":payload.to_string()}]}}))
+    });
+    let call = |args: &[&str]| {
+        let out = base_cmd(tmp.path(), &store)
+            .env("AIDEMEMO_PRIMARY_URL", &primary.url)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let accepted = call(&["handoff", "accept", "handoff-1", "--actor-id", "reviewer"]);
+    assert_eq!(accepted["assignment"]["status"], "accepted");
+    assert_eq!(
+        call(&["fact", "add", "verified", "--entities", "Review"])["id"],
+        "remote-evidence"
+    );
+    assert!(!store.exists());
 }

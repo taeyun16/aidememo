@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+// A loopback URL can be a Rex reverse forward. Establishing the relay alone
+// can take over 600 ms, even with a healthy Primary on the other end.
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROMOTE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const TUNNEL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -830,8 +832,11 @@ fn wait_for_health(
     timeout: Duration,
 ) -> Result<bool, AideMemoError> {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if probe_health_url(url, token) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        if probe_health_with_timeout(url, token, remaining.min(HEALTH_PROBE_TIMEOUT)) {
             return Ok(true);
         }
         if let Some(ref mut ch) = child
@@ -960,8 +965,12 @@ fn count_peer_hosts(hosts: &[serde_json::Value], local_host_id: Option<&str>) ->
 }
 
 fn probe_health_url(base_url: &str, token: Option<&str>) -> bool {
+    probe_health_with_timeout(base_url, token, HEALTH_PROBE_TIMEOUT)
+}
+
+fn probe_health_with_timeout(base_url: &str, token: Option<&str>, timeout: Duration) -> bool {
     let endpoint = format!("{}/health", base_url.trim_end_matches('/'));
-    let mut req = ureq::get(&endpoint).timeout(HEALTH_PROBE_TIMEOUT);
+    let mut req = ureq::get(&endpoint).timeout(timeout);
     if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
