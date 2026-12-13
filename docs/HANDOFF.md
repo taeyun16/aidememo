@@ -175,11 +175,51 @@ aidememo --json handoff send reviewer --from regent --allow-unregistered \
   each new assignment, even on the same workstream. MCP accepts
   `idempotency_key` on `aidememo_handoff` with `dispatch=true`.
 - The receiver can run the resume command from `handoff accept` while online
-  without syncing first. The CLI forwards the session when recording facts.
+  without syncing first. When the configured Primary is unreachable, session
+  resume and session-bound fact writes fail. Reconnect and retry the operation
+  with the same session. This includes MCP batches with a session on any item.
+  Notes without a session can still fall back to the local store.
 - For a smaller board response, call `aidememo_handoff_inbox` with
   `{"action":"board","upstream_system":"regent","compact":true}`.
   The server filters before applying the limit and omits patches, base
   commits, workspace paths and request hashes.
+
+### Private Regent receiver over Rex
+
+To keep normal notes local, install `scripts/aidememo-handoff` in
+`~/.local/bin` on both hosts. The sender needs the AideMemo CLI in
+`~/.cargo/bin`. Both hosts need Python 3.9+ and a private socket directory
+(`mkdir -p -m 700 ~/.aidememo/regent`). Start these two long-running commands
+on the sender, replacing the Rex host and session with the receiver's values.
+
+```bash
+aidememo-handoff serve --actor air --store "$HOME/.aidememo/store.sqlite"
+rex -S receiver-host forward new -s Regent \
+  -R "~/.aidememo/regent/handoff.sock:$HOME/.aidememo/regent/handoff.sock"
+```
+
+Use a process supervisor to restart both commands after login. Access to the
+private socket grants access to Regent assignments for the configured actor,
+including their session context on acceptance. Only forward it to a trusted
+account. The receiver has no general memory or sync methods. No Primary URL,
+token, `rex join` or `rex sync` is needed.
+
+Send to `air` in Regent. On the receiver run the following commands with the
+ID from the inbox.
+
+```bash
+aidememo-handoff inbox
+aidememo-handoff accept "$id"
+aidememo-handoff heartbeat "$id"
+aidememo-handoff result "$id" "Verified the cache change"
+aidememo-handoff status "$id"
+```
+
+The sender records the result in the assigned session and returns the fact
+ID to Regent. Use `--outcome failed` to report a failed attempt. If a response
+is lost, check status before retrying. Recording evidence and returning it are
+separate writes. If a return fails with a known fact ID, retry only
+`aidememo-handoff return "$id" "$fact_id"` with the same outcome.
 
 ## What stays the same
 

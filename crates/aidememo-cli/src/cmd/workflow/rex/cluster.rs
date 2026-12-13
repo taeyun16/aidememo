@@ -112,13 +112,33 @@ pub(crate) fn handoff_target(
     }
     if required || (!offline && config.rex.role.eq_ignore_ascii_case("client")) {
         return Err(AideMemoError::InvalidInput(
-            "handoff requires an online Primary".into(),
+            "this operation requires an online Primary".into(),
         ));
     }
     Ok(None)
 }
 
-pub(crate) fn handoff_primary(
+/// Session results must reach the same store as their assignment. A batch
+/// containing even one session-bound item must stay together.
+pub(crate) fn is_session_fact(tool: &str, args: &serde_json::Value) -> bool {
+    let has_session = |value: &serde_json::Value| {
+        value["session_id"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    match tool {
+        "aidememo_fact_add" => has_session(args),
+        "aidememo_fact_add_many" => {
+            has_session(args)
+                || args["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(has_session))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn session_primary(
     config: &Config,
     required: bool,
 ) -> Result<Option<String>, AideMemoError> {
@@ -127,7 +147,7 @@ pub(crate) fn handoff_primary(
         && !probe_health_url(url, resolve_token_for_url(url).as_deref())
     {
         return Err(AideMemoError::InvalidInput(
-            "Primary unavailable, handoff not written".into(),
+            "Primary unavailable, no local fallback for this session operation".into(),
         ));
     }
     Ok(target)

@@ -86,7 +86,7 @@ fn try_remote_handoff_action(
             | HandoffSub::Return { .. }
     );
     let primary_url = if is_write {
-        match cmd::rex::cluster::handoff_primary(config, false) {
+        match cmd::rex::cluster::session_primary(config, false) {
             Ok(url) => url?,
             Err(err) => return Some(Err(err)),
         }
@@ -869,7 +869,7 @@ fn send_handoff(
         kanban_task.as_deref(),
         kanban_board.as_deref(),
     );
-    let primary = cmd::rex::cluster::handoff_primary(&config, require_primary)?;
+    let primary = cmd::rex::cluster::session_primary(&config, require_primary)?;
     let remote_assignment = primary.as_deref().map(|primary_url| {
         dispatch_send_via_primary(&SendDispatchArgs {
             primary_url,

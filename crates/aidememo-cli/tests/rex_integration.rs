@@ -1965,6 +1965,21 @@ fn regent_primary_dispatch_resume_retry_and_return_without_local_sync() {
     let accepted = run(remote().args(["handoff", "accept", hid, "--actor-id", "reviewer"]));
     assert_eq!(accepted["resume"]["env"]["AIDEMEMO_SESSION_ID"], session);
     drop(server);
+    let disconnected = remote()
+        .env("AIDEMEMO_SESSION_ID", session)
+        .args(["fact", "add", "Verified", "--entities", "Cache"])
+        .output()
+        .unwrap();
+    assert!(!disconnected.status.success());
+    assert!(String::from_utf8_lossy(&disconnected.stderr).contains("Primary unavailable"));
+    assert!(
+        !remote()
+            .args(["session", "resume", session])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert!(!remote().args(send).output().unwrap().status.success());
     assert!(
         !remote()
@@ -2015,6 +2030,63 @@ fn regent_primary_dispatch_resume_retry_and_return_without_local_sync() {
     assert!(!client.exists());
     let sessions = run(base_cmd(home, &cfg, &primary).args(["--json", "session", "list"]));
     assert_eq!(sessions.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn disconnected_primary_keeps_session_facts_out_of_local_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cfg = home.join("aidememo.toml");
+    fs::write(&cfg, "[search]\nauto_hybrid = false\n").unwrap();
+    let client = home.join("client.sqlite");
+    let url = format!("http://127.0.0.1:{}", pick_free_port());
+    let call = |id, name: &str, arguments: Value| {
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name, "arguments":arguments}
+        })
+    };
+    let results = mcp_stdio_batch(
+        home,
+        &cfg,
+        &client,
+        &[("AIDEMEMO_PRIMARY_URL", &url)],
+        &[
+            call(
+                1,
+                "aidememo_fact_add",
+                serde_json::json!({"content":"remote result", "session_id":"remote"}),
+            ),
+            call(
+                2,
+                "aidememo_fact_add_many",
+                serde_json::json!({"items":[
+                    {"content":"batch prefix"}, {"content":"result", "session_id":"remote"}
+                ]}),
+            ),
+            call(
+                3,
+                "aidememo_fact_add",
+                serde_json::json!({"content":"local note"}),
+            ),
+        ],
+    );
+    assert_eq!(results.len(), 3);
+    for response in &results[..2] {
+        assert_eq!(response["error"]["code"], -32000);
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Primary unavailable")
+        );
+    }
+    let list = base_cmd(home, &cfg, &client)
+        .args(["--json", "fact", "list"])
+        .output()
+        .unwrap();
+    let facts: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(facts.as_array().unwrap().len(), 1);
+    assert_eq!(facts[0]["content"], "local note");
 }
 
 #[test]

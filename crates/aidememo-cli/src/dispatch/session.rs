@@ -261,7 +261,7 @@ fn session_resume(
         kind: String,
         source_page: Option<String>,
     }
-    let entity = if let Some(url) = cmd::rex::active_primary_endpoint(&config) {
+    let entity = if let Some(url) = cmd::rex::cluster::session_primary(&config, false)? {
         let mut args = serde_json::json!({"name": session.trim()});
         if let Some(source) = &source_id {
             args["source_id"] = serde_json::json!(source);

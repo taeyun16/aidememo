@@ -45,7 +45,15 @@ pub(super) fn try_daemon_tool(
     tool: &str,
     args: serde_json::Value,
 ) -> Option<Result<String, AideMemoError>> {
-    if let Some(primary_url) = crate::cmd::rex::active_primary_endpoint(config) {
+    let primary = if crate::cmd::rex::cluster::is_session_fact(tool, &args) {
+        match crate::cmd::rex::cluster::session_primary(config, false) {
+            Ok(url) => url,
+            Err(err) => return Some(Err(err)),
+        }
+    } else {
+        crate::cmd::rex::active_primary_endpoint(config)
+    };
+    if let Some(primary_url) = primary {
         tracing::debug!(primary = %primary_url, tool, "routing CLI tool via Rex Primary");
         match crate::call_primary_tool(&primary_url, tool, args.clone()) {
             Ok(output) => return Some(Ok(output)),

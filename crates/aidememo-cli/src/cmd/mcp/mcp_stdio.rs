@@ -219,22 +219,25 @@ fn handle_jsonrpc_line(
 
     if req_val.get("method").and_then(Value::as_str) == Some("tools/call") {
         inject_rex_tool_defaults(&mut req_val, store_path, config);
-        let is_local_topology_query = req_val.pointer("/params/name").and_then(Value::as_str)
-            == Some("aidememo_handoff_inbox")
+        let tool = req_val
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_local_topology_query = tool == "aidememo_handoff_inbox"
             && matches!(
                 req_val
                     .pointer("/params/arguments/action")
                     .and_then(Value::as_str),
                 Some("topology" | "hosts")
             );
-        let handoff_write = matches!(
-            req_val.pointer("/params/name").and_then(Value::as_str),
-            Some("aidememo_handoff" | "aidememo_handoff_inbox")
-        ) && is_mutating_mcp_call(&req_val);
+        let handoff_write = matches!(tool, "aidememo_handoff" | "aidememo_handoff_inbox")
+            && is_mutating_mcp_call(&req_val);
+        let session_fact =
+            crate::cmd::rex::cluster::is_session_fact(tool, &req_val["params"]["arguments"]);
         let primary = if is_local_topology_query {
             None
-        } else if handoff_write {
-            match crate::cmd::rex::cluster::handoff_primary(config, false) {
+        } else if handoff_write || session_fact {
+            match crate::cmd::rex::cluster::session_primary(config, false) {
                 Ok(url) => url,
                 Err(err) => {
                     return serde_json::to_value(JsonRpcResponse::error(
