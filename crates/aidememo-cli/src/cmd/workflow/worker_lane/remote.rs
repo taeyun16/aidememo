@@ -36,12 +36,10 @@ impl RemoteLedgerClient {
                 token,
             }));
         }
-        if let Some(url) = crate::cmd::rex::active_primary_endpoint(config) {
+        if let Some(url) = crate::cmd::rex::cluster::handoff_target(config, false)? {
             let token = match token_file {
                 Some(path) => Some(read_token_tilde(path)?),
-                None => {
-                    env_nonempty("AIDEMEMO_MCP_AUTH_TOKEN").or_else(|| auth::load_token_for(&url))
-                }
+                None => crate::cmd::rex::cluster::resolve_token_for_url(&url),
             };
             return Ok(Some(Self {
                 base_url: url,

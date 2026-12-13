@@ -95,7 +95,7 @@ pub enum Command {
     Daemon(daemon::DaemonSub),
     Extract(ExtractSub),
     Session(SessionSub),
-    Handoff(HandoffSub),
+    Handoff(Box<HandoffSub>),
     Workflow(WorkflowSub),
     Profile(ProfileSub),
     AutoRelate(AutoRelateSub),

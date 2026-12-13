@@ -97,6 +97,8 @@ fn fact_add(
     let resolved_actor = actor_id.or_else(default_actor_id);
     let source_id = resolve_cli_source_id(source_id.as_deref(), true, path, &config);
 
+    let session = env_value("AIDEMEMO_SESSION_ID")
+        .or_else(|| cmd::rex::resolve_rex_session_fallback(path).map(|b| b.aidememo_session_id));
     let mut rpc = serde_json::json!({ "content": content });
     if !entity_names.is_empty() {
         rpc["entities"] = serde_json::json!(entity_names);
@@ -108,6 +110,7 @@ fn fact_add(
         &mut rpc,
         &[
             ("fact_type", fact_type.as_deref()),
+            ("session_id", session.as_deref()),
             ("source_id", source_id.as_deref()),
             ("actor_id", resolved_actor.as_deref()),
         ],
@@ -125,7 +128,8 @@ fn fact_add(
     }
 
     with_wiki_mut(path, config, |wiki| {
-        let extra_entity_id = resolve_active_session_id(wiki, path, source_id.as_deref());
+        let extra_entity_id =
+            resolve_active_session_id(wiki, session.as_deref(), source_id.as_deref());
         let explicit_fact_type_present = fact_type.is_some();
         let outcome = execute_fact_add(
             wiki,
@@ -154,12 +158,11 @@ fn fact_add(
 
 fn resolve_active_session_id(
     wiki: &AideMemo,
-    path: &Path,
+    session: Option<&str>,
     scoped_source_id: Option<&str>,
 ) -> Option<EntityId> {
-    let sid = env_value("AIDEMEMO_SESSION_ID")
-        .or_else(|| cmd::rex::resolve_rex_session_fallback(path).map(|b| b.aidememo_session_id))?;
-    match wiki.resolve_entity(&sid) {
+    let sid = session?;
+    match wiki.resolve_entity(sid) {
         Ok(sess_id)
             if wiki
                 .entity_get_by_id_scoped(sess_id, scoped_source_id)

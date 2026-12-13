@@ -66,12 +66,13 @@ fn resolve_mcp_bearer_token(base_url: &str) -> Option<String> {
 pub(crate) fn forward_mcp_jsonrpc(
     base_url: &str,
     body: &serde_json::Value,
+    token: Option<String>,
 ) -> Result<serde_json::Value, AideMemoError> {
     let url = format!("{}/mcp", base_url.trim_end_matches('/'));
     let mut req = ureq::post(&url)
         .timeout(std::time::Duration::from_secs(15))
         .set("Content-Type", "application/json");
-    if let Some(tok) = resolve_mcp_bearer_token(base_url) {
+    if let Some(tok) = token {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
     req.send_json(body)
@@ -87,24 +88,57 @@ pub(crate) fn call_daemon_tool(
     tool: &str,
     arguments: serde_json::Value,
 ) -> Result<String, AideMemoError> {
+    call_tool_with_token(
+        base_url,
+        tool,
+        arguments,
+        resolve_mcp_bearer_token(base_url),
+    )
+}
+
+pub(crate) fn call_primary_tool(
+    base_url: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<String, AideMemoError> {
+    call_tool_with_token(
+        base_url,
+        tool,
+        arguments,
+        cmd::rex::cluster::resolve_token_for_url(base_url),
+    )
+}
+
+fn call_tool_with_token(
+    base_url: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    token: Option<String>,
+) -> Result<String, AideMemoError> {
     let body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": { "name": tool, "arguments": arguments }
     });
-    let resp = forward_mcp_jsonrpc(base_url, &body)?;
+    let resp = forward_mcp_jsonrpc(base_url, &body, token)?;
     if let Some(err) = resp.get("error") {
         return Err(AideMemoError::Internal(format!(
             "daemon {tool} error: {err}"
         )));
     }
+    let is_error = resp.pointer("/result/isError").and_then(|v| v.as_bool()) == Some(true);
     let text = resp
         .pointer("/result/content/0/text")
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
             AideMemoError::Internal(format!("unexpected daemon {tool} response: {resp}"))
         })?;
+    if is_error {
+        return Err(AideMemoError::InvalidInput(format!(
+            "daemon {tool} error: {text}"
+        )));
+    }
     Ok(text.to_string())
 }
 

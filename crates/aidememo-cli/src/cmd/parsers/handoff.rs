@@ -43,6 +43,12 @@ pub enum HandoffSub {
         /// Auto-create a tracked session entity if no session or AIDEMEMO_SESSION_ID exists
         #[bpaf(long("auto-session"), switch)]
         auto_session: bool,
+        /// Stable key for retries of this dispatch, scoped to source and sender
+        #[bpaf(long("idempotency-key"), argument("KEY"))]
+        idempotency_key: Option<String>,
+        /// Refuse local dispatch when no reachable Primary is configured
+        #[bpaf(long("require-primary"), switch)]
+        require_primary: bool,
         /// Send a sanitized 1-line wakeup prompt to the receiving Rex pane after dispatch
         #[bpaf(long("rex-wake"), switch)]
         rex_wake: bool,
@@ -227,6 +233,7 @@ pub enum HandoffSub {
 
 pub(super) fn handoff_command() -> impl Parser<Command> {
     handoff_sub()
+        .map(Box::new)
         .map(Command::Handoff)
         .to_options()
         .command("handoff")

@@ -33,6 +33,11 @@ impl HandoffStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandoffAssignment {
     pub handoff_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestFingerprint>,
+    /// Set only on a send receipt, never on a persisted transition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replayed: bool,
     pub session_id: String,
     pub source_id: Option<String>,
     pub from_actor: String,
@@ -83,8 +88,17 @@ pub struct HandoffAssignment {
     pub git_patch: Option<String>,
 }
 
+impl HandoffAssignment {
+    pub fn hermes_task(&self) -> Option<String> {
+        (self.upstream_system.as_deref() == Some("hermes_kanban"))
+            .then(|| self.upstream_task_id.clone())
+            .flatten()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NewHandoffAssignment {
+    pub request: Option<RequestFingerprint>,
     pub session_id: String,
     pub source_id: Option<String>,
     pub from_actor: String,
@@ -140,6 +154,32 @@ pub enum HandoffTransition {
     Complete,
 }
 
+pub fn resolve_upstream(
+    system: Option<&str>,
+    task: Option<&str>,
+    board: Option<&str>,
+    kanban_task: Option<&str>,
+    kanban_board: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    use crate::rex_tty::{clean_opt, env_nonempty};
+    let system = clean_opt(system);
+    let task = clean_opt(task);
+    let board = clean_opt(board);
+    if system.as_deref().is_some_and(|s| s != "hermes_kanban") {
+        return (system, task, board);
+    }
+    let legacy_task = clean_opt(kanban_task).or_else(|| env_nonempty("HERMES_KANBAN_TASK"));
+    let system = system
+        .or_else(|| (task.is_none() && legacy_task.is_some()).then(|| "hermes_kanban".into()));
+    (
+        system,
+        task.or(legacy_task),
+        board
+            .or_else(|| clean_opt(kanban_board))
+            .or_else(|| env_nonempty("HERMES_KANBAN_BOARD")),
+    )
+}
+
 pub fn actor_id(explicit: Option<&str>) -> Option<String> {
     explicit
         .map(str::trim)
@@ -151,6 +191,73 @@ pub fn actor_id(explicit: Option<&str>) -> Option<String> {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
         })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestFingerprint {
+    key_hash: String,
+    payload_hash: String,
+}
+
+impl RequestFingerprint {
+    pub fn new(scope: impl Serialize, payload: impl Serialize) -> Result<Self> {
+        fn digest(value: impl Serialize) -> Result<String> {
+            use sha2::{Digest, Sha256};
+            use std::fmt::Write;
+            let bytes = serde_json::to_vec(&value).map_err(|source| AideMemoError::Serialize {
+                context: "handoff request".into(),
+                source,
+            })?;
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(bytes) {
+                let _ = write!(hex, "{byte:02x}");
+            }
+            Ok(hex)
+        }
+        Ok(Self {
+            key_hash: digest(scope)?,
+            payload_hash: digest(payload)?,
+        })
+    }
+
+    fn tag(&self) -> String {
+        format!("handoff-request:{}", self.key_hash)
+    }
+
+    pub fn lookup(&self, wiki: &AideMemo) -> Result<Option<HandoffAssignment>> {
+        let entities = wiki.entity_records_by_type_and_tags(
+            &EntityType::parse(HANDOFF_ENTITY_TYPE),
+            &[HANDOFF_ENTITY_TAG.to_string(), self.tag()],
+        )?;
+        let Some(entity) = entities.first() else {
+            return Ok(None);
+        };
+        let mut record = parse_record(&entity.name, entity.source_page.as_deref())?;
+        if entities.len() != 1 || record.request.as_ref() != Some(self) {
+            return Err(AideMemoError::InvalidInput(
+                "idempotency_key already used for a different handoff".into(),
+            ));
+        }
+        record.replayed = true;
+        Ok(Some(record))
+    }
+}
+
+/// Serialize lookup, automatic session creation and dispatch across CLI and MCP processes.
+/// The receipt is part of the assignment itself and survives restarts and CAS updates.
+pub fn lock_dispatch(wiki: &AideMemo) -> Result<std::fs::File> {
+    let path = crate::rex_tty::normalize_store_path(wiki.store_path())
+        .with_added_extension("handoff.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| crate::cmd::internal_err("open handoff lock", e))?;
+    file.lock()
+        .map_err(|e| crate::cmd::internal_err("lock handoff dispatch", e))?;
+    Ok(file)
 }
 
 pub fn dispatch(wiki: &AideMemo, input: NewHandoffAssignment) -> Result<HandoffAssignment> {
@@ -167,6 +274,8 @@ pub fn dispatch(wiki: &AideMemo, input: NewHandoffAssignment) -> Result<HandoffA
     let handoff_id = format!("handoff-{}", aidememo_core::ulid::Ulid::new());
     let record = HandoffAssignment {
         handoff_id: handoff_id.clone(),
+        request: input.request,
+        replayed: false,
         session_id: session.name,
         source_id: input.source_id,
         from_actor: input.from_actor,
@@ -463,6 +572,7 @@ pub fn board(
     wiki: &AideMemo,
     actor: Option<&str>,
     source_id: Option<&str>,
+    upstream_system: Option<&str>,
     stale_after_ms: u64,
     include_completed: bool,
     limit: usize,
@@ -498,7 +608,8 @@ pub fn board(
     };
     let mut assignments: Vec<HandoffBoardItem> =
         filter_handoff_records(entities, source_id, include_completed, |record| {
-            !actor.is_some_and(|value| record.from_actor != value && record.to_actor != value)
+            upstream_system.is_none_or(|system| record.upstream_system.as_deref() == Some(system))
+                && actor.is_none_or(|value| record.from_actor == value || record.to_actor == value)
         })?
         .into_iter()
         .map(|record| board_item(record, generated_at, stale_after_ms))
@@ -670,6 +781,9 @@ fn record_tags(record: &HandoffAssignment) -> Vec<String> {
         format!("to_actor:{}", record.to_actor),
         format!("from_actor:{}", record.from_actor),
     ];
+    if let Some(request) = &record.request {
+        tags.push(request.tag());
+    }
     if let Some(source_id) = record.source_id.as_deref() {
         tags.push(format!("source_id:{source_id}"));
     }
@@ -696,7 +810,7 @@ fn parse_record(name: &str, source_page: Option<&str>) -> Result<HandoffAssignme
     })
 }
 
-fn validate_actor(label: &str, actor: &str) -> Result<()> {
+pub(crate) fn validate_actor(label: &str, actor: &str) -> Result<()> {
     let actor = actor.trim();
     if actor.is_empty() {
         return Err(AideMemoError::InvalidInput(format!(

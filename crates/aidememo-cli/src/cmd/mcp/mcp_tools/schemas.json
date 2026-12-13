@@ -680,7 +680,7 @@
       "properties": {
         "session": {
           "type": "string",
-          "description": "Tracked workflow session id/name. If omitted, falls back to AIDEMEMO_SESSION_ID."
+          "description": "Tracked workflow session id/name. Stdio can use AIDEMEMO_SESSION_ID. HTTP clients supply a session or request auto_session."
         },
         "session_id": {
           "type": "string",
@@ -746,10 +746,14 @@
           "type": "string",
           "description": "Optional upstream board or group ID (takes precedence over `kanban_board`)."
         },
+        "idempotency_key": {
+          "type": "string",
+          "description": "Stable key for retries of the same dispatch, scoped to source and sender. Reuse returns the original assignment without waking or spawning again."
+        },
         "auto_session": {
           "type": "boolean",
           "default": false,
-          "description": "Auto-create a tracked session entity when no `session` is provided and `AIDEMEMO_SESSION_ID` is unset."
+          "description": "Create a tracked session when omitted. HTTP dispatch ignores the server process session."
         },
         "dispatch": {
           "type": "boolean",
@@ -874,6 +878,15 @@
         "source_id": {
           "type": "string",
           "description": "For list, restrict assignments to one shared memory namespace. Falls back to AIDEMEMO_SOURCE_ID."
+        },
+        "upstream_system": {
+          "type": "string",
+          "description": "For board, filter by upstream system before sorting and limiting."
+        },
+        "compact": {
+          "type": "boolean",
+          "default": false,
+          "description": "For board, omit patches, base commits, workspace paths and request fingerprints."
         },
         "stale_after": {
           "type": "string",

@@ -147,6 +147,40 @@ aidememo rex sync
 See [`Rex Memory Layer`](REX.md) for the full 4-tier topology (`Host -> Session
 -> Tab -> Pane`) and `git worktree` parallel editing guidelines.
 
+## Regent and remote handoffs
+
+Upgrade the Primary, client CLI and Regent together. Earlier MCP servers may
+ignore retry keys. On a client, set up the Primary with `rex join` or use
+`AIDEMEMO_PRIMARY_URL` and `AIDEMEMO_PRIMARY_TOKEN_FILE`. Health probes and
+Primary tool calls use the same token.
+
+```bash
+# Generate once per assignment. Keep this value if the response is lost.
+request_id=$(uuidgen)
+aidememo --json handoff send reviewer --from regent --allow-unregistered \
+  --auto-session --source-id rex-tab:w1 --upstream-system regent \
+  --upstream-task-id 'host::w1' --focus 'Review cache changes' \
+  --require-primary --idempotency-key "$request_id"
+```
+
+- A configured client rejects handoff writes when the Primary is unavailable.
+  Local installations can omit `--require-primary`. Explicit
+  `AIDEMEMO_OFFLINE=1` selects local operation unless the flag is required.
+- After an uncertain remote send the CLI exits nonzero and `--json` prints
+  `status=unknown`. Check the sender's outbox. Retry with the original
+  arguments and key. A matching request returns the current assignment with
+  `replayed=true` and skips Rex wake and spawn. Verify the pane separately.
+- Keys are scoped to the store, source and sending actor. The same key with
+  changed assignment content in that scope is rejected. Use a fresh key for
+  each new assignment, even on the same workstream. MCP accepts
+  `idempotency_key` on `aidememo_handoff` with `dispatch=true`.
+- The receiver can run the resume command from `handoff accept` while online
+  without syncing first. The CLI forwards the session when recording facts.
+- For a smaller board response, call `aidememo_handoff_inbox` with
+  `{"action":"board","upstream_system":"regent","compact":true}`.
+  The server filters before applying the limit and omits patches, base
+  commits, workspace paths and request hashes.
+
 ## What stays the same
 
 | Stays with the workflow | Changes with the worker |

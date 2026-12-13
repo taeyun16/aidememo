@@ -77,29 +77,61 @@ struct MetricOverrideEntry {
     pane_count: Option<usize>,
 }
 
+fn configured_primary(config: &Config) -> Option<String> {
+    env_nonempty("AIDEMEMO_PRIMARY_URL")
+        .or_else(|| {
+            config
+                .rex
+                .role
+                .eq_ignore_ascii_case("client")
+                .then(|| config.rex.primary_url.trim().to_string())
+        })
+        .map(|url| url.trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+}
+
 pub fn active_primary_endpoint(config: &Config) -> Option<String> {
     if is_offline() {
         return None;
     }
-    if let Some(env_url) = env_nonempty("AIDEMEMO_PRIMARY_URL") {
-        let url = env_url.trim_end_matches('/');
-        let tok = resolve_token_for_url(url);
-        if probe_health_url(url, tok.as_deref()) {
-            return Some(url.to_string());
-        }
-    }
-    if !config.rex.role.eq_ignore_ascii_case("client") {
-        return None;
-    }
-    let url = config.rex.primary_url.trim().trim_end_matches('/');
-    if url.is_empty() {
-        return None;
-    }
-    let token = resolve_token_for_url(url);
-    probe_health_url(url, token.as_deref()).then(|| url.to_string())
+    let url = configured_primary(config)?;
+    probe_health_url(&url, resolve_token_for_url(&url).as_deref()).then_some(url)
 }
 
-fn resolve_token_for_url(url: &str) -> Option<String> {
+/// Keep the ledger target even when the server is asleep. The worker can
+/// supply its own token file and will contact this endpoint directly.
+pub(crate) fn handoff_target(
+    config: &Config,
+    required: bool,
+) -> Result<Option<String>, AideMemoError> {
+    let offline = is_offline();
+    if !offline && let Some(url) = configured_primary(config) {
+        return Ok(Some(url));
+    }
+    if required || (!offline && config.rex.role.eq_ignore_ascii_case("client")) {
+        return Err(AideMemoError::InvalidInput(
+            "handoff requires an online Primary".into(),
+        ));
+    }
+    Ok(None)
+}
+
+pub(crate) fn handoff_primary(
+    config: &Config,
+    required: bool,
+) -> Result<Option<String>, AideMemoError> {
+    let target = handoff_target(config, required)?;
+    if let Some(url) = &target
+        && !probe_health_url(url, resolve_token_for_url(url).as_deref())
+    {
+        return Err(AideMemoError::InvalidInput(
+            "Primary unavailable, handoff not written".into(),
+        ));
+    }
+    Ok(target)
+}
+
+pub(crate) fn resolve_token_for_url(url: &str) -> Option<String> {
     env_nonempty("AIDEMEMO_MCP_AUTH_TOKEN")
         .or_else(|| {
             env_nonempty("AIDEMEMO_PRIMARY_TOKEN_FILE")

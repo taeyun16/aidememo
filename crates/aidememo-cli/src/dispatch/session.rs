@@ -254,43 +254,64 @@ fn session_resume(
     json: bool,
 ) -> Result<String, AideMemoError> {
     let source_id = resolve_cli_source_id(source_id.as_deref(), false, store_path, &config);
-    with_wiki(store_path, config, |wiki| {
-        let entity = wiki.entity_get_scoped(session.trim(), source_id.as_deref())?;
-        if entity.entity_type.to_string() != "session" {
-            return Err(AideMemoError::InvalidInput(format!(
-                "{} is a {} entity, not a session",
-                entity.name, entity.entity_type
-            )));
+    #[derive(serde::Deserialize)]
+    struct ResumeEntity {
+        name: String,
+        #[serde(rename = "type")]
+        kind: String,
+        source_page: Option<String>,
+    }
+    let entity = if let Some(url) = cmd::rex::active_primary_endpoint(&config) {
+        let mut args = serde_json::json!({"name": session.trim()});
+        if let Some(source) = &source_id {
+            args["source_id"] = serde_json::json!(source);
         }
-        cmd::rex::bind_current_rex_session_best_effort(
-            store_path,
-            &entity.name,
-            source_id.as_deref(),
-            None,
+        let raw = crate::call_primary_tool(&url, "aidememo_entity_get", args)?;
+        serde_json::from_str::<ResumeEntity>(&raw).map_err(|source| AideMemoError::Deserialize {
+            context: "Primary session resume".into(),
+            source,
+        })?
+    } else {
+        let wiki = aidememo_core::AideMemo::open(store_path, config)?;
+        let record = wiki.entity_get_scoped(session.trim(), source_id.as_deref())?;
+        ResumeEntity {
+            name: record.name,
+            kind: record.entity_type.to_string(),
+            source_page: record.source_page,
+        }
+    };
+    if entity.kind != "session" {
+        return Err(AideMemoError::InvalidInput(format!(
+            "{} is a {} entity, not a session",
+            entity.name, entity.kind
+        )));
+    }
+    cmd::rex::bind_current_rex_session_best_effort(
+        store_path,
+        &entity.name,
+        source_id.as_deref(),
+        None,
+    );
+    let exports = cmd::artifacts::session_resume_exports(&entity.name, source_id.as_deref());
+    if json {
+        return to_json(
+            &serde_json::json!({
+                "session_id": entity.name, "topic": entity.source_page, "source_id": source_id,
+                "env": { "AIDEMEMO_SESSION_ID": entity.name, "AIDEMEMO_SOURCE_ID": source_id },
+                "export": exports,
+            }),
+            "session resume (json)",
         );
-        let exports = cmd::artifacts::session_resume_exports(&entity.name, source_id.as_deref());
-        if json {
-            return to_json(
-                &serde_json::json!({
-                    "session_id": entity.name,
-                    "topic": entity.source_page,
-                    "source_id": source_id,
-                    "env": { "AIDEMEMO_SESSION_ID": entity.name, "AIDEMEMO_SOURCE_ID": source_id },
-                    "export": exports,
-                }),
-                "session resume (json)",
-            );
-        }
-        let topic = entity
-            .source_page
-            .as_deref()
-            .unwrap_or("-")
-            .replace(['\r', '\n'], " ");
-        Ok(format!(
-            "# aidememo resume: {topic}\n# id: {}\n{exports}",
-            entity.name
-        ))
-    })
+    }
+    let topic = entity
+        .source_page
+        .as_deref()
+        .unwrap_or("-")
+        .replace(['\r', '\n'], " ");
+    let name = entity.name.replace(['\r', '\n'], " ");
+    Ok(format!(
+        "# aidememo resume: {topic}\n# id: {name}\n{exports}"
+    ))
 }
 
 fn session_list(
@@ -388,6 +409,7 @@ fn session_handoff(
             args.to_profile.as_deref(),
         )?;
         let req = AgentHandoffRequest {
+            idempotency_key: None,
             session: args.session,
             limit: args.limit.unwrap_or(40),
             include_superseded: args.include_superseded,
