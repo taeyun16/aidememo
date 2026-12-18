@@ -178,7 +178,7 @@ fn collect_pane_handoffs(
     scope: &ResolvedRexScope,
     actor_hint: Option<&str>,
 ) -> Vec<PendingHandoffSummary> {
-    let Ok(board) = handoff::board(wiki, None, None, 3_600_000, false, 64) else {
+    let Ok(board) = handoff::board(wiki, None, None, None, 3_600_000, false, 64) else {
         return Vec::new();
     };
     board

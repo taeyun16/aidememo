@@ -9,6 +9,8 @@ adding scratch note files.
 | Script | Purpose |
 |---|---|
 | `ci-local.sh` | Local CI parity with one top-level timed summary: public portability, fmt, clippy, docs, first-run workflow demo, SDK promotion check, and tests. Use `ci-local.sh demo` for just the workflow onboarding smoke or `ci-local.sh sdk` for just the SDK wording/parity gate. |
+| `aidememo-handoff` | Private [Regent receiver](../docs/HANDOFF.md#private-regent-receiver-over-rex) over a Unix socket. Run without arguments in a terminal to choose an assignment by number. Use `recent` to check the latest reports after reconnecting. |
+| `test-regent-handoff.py` | Run with the path to a built AideMemo CLI to check receiver isolation, result delivery and retries after a disconnect in a temporary store. |
 | `demo-workflow.sh` | Zero-token first-run demo: seeds a temp store, starts a sparse ticket, and verifies decision + lesson + error context. |
 | `openai_check.sh` | Quick OpenAI-compatible API smoke. |
 | `bench-agent-ux.sh` | Small default-feature agent-memory UX regression: Rust check, Hermes tests, shared HTTP/source/actor-default checks, cross-agent packet quality, the three-account pointer-only handoff gate, a real temporary Hermes Kanban lifecycle/external-boundary gate, and fake Codex/Claude external worker-lane success/failure checks. |
@@ -45,10 +47,10 @@ adding scratch note files.
 | `hermes-aidememo-publish-dry-run.sh` | Build `hermes-aidememo` wheel + sdist publish payloads, validate metadata, dependency declarations, bundled `plugin.yaml`, and bundled skill files without uploading to PyPI, and write a timed summary. |
 | `python-package-publish-dry-run.sh` / `python_package_publish_check.py` | Shared pure-Python publish dry-run engine and payload validator used by `aidememo-agent-sdk` and `hermes-aidememo`. |
 | `.github/workflows/aidememo-python-publish.yml`, `.github/workflows/aidememo-agent-sdk-publish.yml`, `.github/workflows/hermes-aidememo-publish.yml` | Trusted-publisher release paths: build/validate distributions first, then publish through PyPA's OIDC action only when `dry_run=false`. |
-| `aidememo-napi-version.sh` | Verify or update every `aidememo-napi` npm package version: root package, platform packages, and root `optionalDependencies`. |
-| `aidememo-napi-pack-smoke.sh` | Build, test, pack root `aidememo-napi`, pack the current platform package, then install both tarballs, verify `require("aidememo-napi")` resolves through the platform optional dependency, and write a timed summary. |
-| `aidememo-napi-publish.sh` | Shared npm publish engine for root/platform `aidememo-napi` packages with a timed summary. Defaults to dry-run; set `AIDEMEMO_NAPI_PUBLISH_MODE=publish` only from the trusted-publisher workflow. |
-| `aidememo-napi-publish-dry-run.sh` | Build, test, and `npm publish --dry-run --access public` root + current platform packages, verifying root excludes `.node` and the platform payload includes exactly one `.node`; uses the shared publish summary. |
+| `aidememo-napi-version.sh` | Verify or update the single bundled `aidememo-napi` npm package version and payload manifest contract. |
+| `aidememo-napi-pack-smoke.sh` | Build, test, and pack `aidememo-napi` including its `.node` binary, then install the tarball offline, verify `require("aidememo-napi")` works, and write a timed summary. |
+| `aidememo-napi-publish.sh` | Single-package npm publish engine for bundled `aidememo-napi` with a timed summary. Defaults to dry-run; set `AIDEMEMO_NAPI_PUBLISH_MODE=publish` only from the trusted-publisher workflow. |
+| `aidememo-napi-publish-dry-run.sh` | Wrapper running `npm publish --dry-run --access public` on bundled `aidememo-napi`; verifies JS, types, README, and `.node` payloads. |
 
 ## Install And Hermes
 

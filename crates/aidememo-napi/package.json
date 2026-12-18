@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local-first agent memory and knowledge graph for Node.js with SQLite, BM25, semantic search, and native N-API bindings",
   "main": "index.js",
   "types": "index.d.ts",
@@ -16,15 +16,9 @@
   "files": [
     "README.md",
     "index.js",
-    "index.d.ts"
+    "index.d.ts",
+    "aidememo-napi.*.node"
   ],
-  "optionalDependencies": {
-    "aidememo-napi-darwin-arm64": "0.2.1",
-    "aidememo-napi-darwin-x64": "0.2.1",
-    "aidememo-napi-linux-arm64-gnu": "0.2.1",
-    "aidememo-napi-linux-x64-gnu": "0.2.1",
-    "aidememo-napi-win32-x64-msvc": "0.2.1"
-  },
   "publishConfig": {
     "access": "public"
   },

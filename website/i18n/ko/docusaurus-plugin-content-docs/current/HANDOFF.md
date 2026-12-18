@@ -145,6 +145,117 @@ aidememo rex sync
 전체 4계층 토폴로지(`Host -> Session -> Tab -> Pane`)와 `git worktree` 병렬
 작업 규칙은 [`Rex 메모리 레이어`](REX.md)를 참고하세요.
 
+## Regent와 원격 핸드오프
+
+Primary, 클라이언트 CLI, Regent를 함께 업그레이드하세요. 이전 MCP 서버는
+재시도 키를 무시할 수 있습니다. 클라이언트에서 `rex join`으로 Primary에
+연결하거나 `AIDEMEMO_PRIMARY_URL`과 `AIDEMEMO_PRIMARY_TOKEN_FILE`을
+설정하세요. 연결 상태 확인과 도구 호출에 같은 토큰을 사용합니다.
+
+```bash
+# 작업마다 키를 한 번 생성합니다. 응답을 받지 못하면 같은 키로 재시도합니다.
+request_id=$(uuidgen)
+aidememo --json handoff send reviewer --from regent --allow-unregistered \
+  --auto-session --source-id rex-tab:w1 --upstream-system regent \
+  --upstream-task-id 'host::w1' --focus '캐시 변경 검토' \
+  --require-primary --idempotency-key "$request_id"
+```
+
+- 설정한 Primary에 연결할 수 없으면 클라이언트는 핸드오프 기록을 거부합니다.
+  로컬에서만 사용한다면 `--require-primary`를 생략할 수 있습니다. 이 옵션을
+  생략하고 `AIDEMEMO_OFFLINE=1`을 지정하면 로컬에서 작업합니다.
+  `session handoff --dispatch`도 설정된 Primary로 보냅니다.
+  `--dispatch`를 생략하면 로컬 데이터로 미리보기를 만들고, 어느 경우든
+  `--output` 파일은 클라이언트에 저장합니다.
+- 원격 전송 결과가 불확실하면 CLI가 0이 아닌 코드로 종료하고 `--json` 출력에
+  `status=unknown`을 표시합니다. 보낸 작업 목록을 확인하고 처음과 같은 인자와
+  키로 재시도하세요. 요청이 일치하면 현재 할당 정보와 `replayed=true`를
+  반환합니다. Rex 패인을 다시 깨우거나 새로 열지 않으므로 패인 상태는 따로 확인하세요.
+- 키의 적용 범위는 저장소, 출처, 발신 계정입니다. 같은 범위에서 같은 키로
+  다른 요청을 보내면 거부됩니다. 같은 프로젝트라도 작업마다 새 키를 사용하세요.
+  MCP에서는 `aidememo_handoff`에 `dispatch=true`와 `idempotency_key`를 지정합니다.
+- 수신자는 온라인 상태에서 사전 동기화 없이 `handoff accept`에 표시된 명령으로
+  세션을 재개할 수 있습니다. Primary에 연결할 수 없으면 세션 재개와 해당 세션의
+  fact 기록이 실패합니다. 연결을 복구한 뒤 같은 세션에서 재시도하세요.
+  MCP 일괄 요청에 세션을 지정한 항목이 하나라도 있으면 요청 전체에 이 규칙을
+  적용합니다. 세션이 없는 일반 메모는 로컬 저장소에 기록할 수 있습니다.
+- 간단한 보드가 필요하면 `aidememo_handoff_inbox`에
+  `{"action":"board","upstream_system":"regent","compact":true}`를 전달하세요.
+  서버는 개수 제한 전에 항목을 필터링하며 패치, 기준 커밋, 작업 공간 경로,
+  요청 해시는 응답에서 제외합니다.
+
+### Rex를 통한 Regent 전용 수신기
+
+일반 메모를 각 호스트에 보관하려면 두 호스트 모두 `scripts/aidememo-handoff`를
+`~/.local/bin`에 설치하세요. 발신 호스트에는 AideMemo CLI가 `~/.cargo/bin`에
+있어야 합니다. 두 호스트에 Python 3.9 이상을 준비하고
+`mkdir -p -m 700 ~/.aidememo/regent`로 전용 소켓 디렉터리를 만드세요.
+발신 호스트에서 아래 두 명령을 별도 프로세스로 실행합니다. Rex 호스트와
+세션은 수신 환경에 맞게 바꾸세요.
+
+```bash
+aidememo-handoff serve --actor air --store "$HOME/.aidememo/store.sqlite"
+rex -S receiver-host forward new -s Regent \
+  -R "~/.aidememo/regent/handoff.sock:$HOME/.aidememo/regent/handoff.sock"
+```
+
+로그인 후 두 명령이 다시 실행되도록 프로세스 관리자를 설정하세요. 이 소켓에
+접근하면 지정한 계정의 Regent 작업을 보고 수락 시 세션 내용도 읽을 수 있습니다.
+신뢰하는 계정으로만 전달하세요. 수신기는 일반 메모 조회나 동기화 기능을
+제공하지 않습니다. Primary URL, 토큰, `rex join`, `rex sync`는 필요 없습니다.
+
+Regent에서 `air`로 작업을 보낸 뒤 수신 호스트의 터미널에서 `aidememo-handoff`를
+인자 없이 실행하세요. 작업 번호를 선택하고 발신자, 작업 목표, 완료 조건을 확인한
+다음 동작을 입력합니다. 빈 줄에서 Enter를 누르면 취소됩니다. 새 작업이 도착해도
+번호는 화면에 표시된 목록을 기준으로 합니다. 새 작업은 메뉴를 다시 열어 확인하세요.
+
+| 키 | 동작 |
+| --- | --- |
+| `a` | 대기 중인 작업 수락 |
+| `h` | 진행 중인 작업에 진행 신호 보내기 |
+| `r` | 결과를 한 줄로 입력하고 성공 반환 |
+| `f` | 실패 사유를 한 줄로 입력하고 보고 |
+
+진행 상황이나 결과를 보낼 때 명령을 다시 실행하세요. 한국어 환경에서는 메뉴가
+한국어로 표시됩니다. 입출력을 리디렉션하면 기본 명령은 받은 작업 목록만 JSON으로
+출력하며 데이터를 변경하지 않습니다. 스크립트나 여러 줄의 결과를 보낼 때는
+전체 핸드오프 ID와 하위 명령을 사용하세요.
+
+```bash
+aidememo-handoff inbox
+aidememo-handoff accept "$id"
+aidememo-handoff heartbeat "$id"
+aidememo-handoff result "$id" "캐시 변경 검증 완료"
+aidememo-handoff status "$id"
+aidememo-handoff recent
+aidememo-handoff receipt "$id"
+```
+
+다시 연결한 뒤 `aidememo-handoff recent`로 보고가 도착했는지 확인하세요.
+터미널에서 번호를 선택하면 전체 인계 ID와 결과 미리보기가 표시됩니다.
+이 화면에서는 내용을 변경할 수 없습니다. 해당 계정의 최근 Regent 보드 항목
+1,000건 중 실패와 완료를 포함해 인계별 최신 보고를 최대 20건까지 보여줍니다.
+시각은 수신 기기의 현지 시간입니다. 입출력을 리디렉션하면 `recent`는 결과
+본문을 제외한 목록을 JSON으로 출력합니다.
+
+`receipt "$id"`는 현재 결과 본문을 최대 500자까지 포함한 JSON을 출력합니다.
+발신 호스트는 근거의 작성자, 세션, 출처가 각각 수신 계정과 인계 정보에 맞는지
+확인합니다. 근거가 삭제되거나 다른 메모로 대체된 경우 본문은 비어 있습니다.
+진행 중인 작업 메뉴에서도 새 결과를 입력하기 전에 마지막 실패 보고를 볼 수
+있습니다. 메뉴를 연 뒤 인계가 변경됐다면 메뉴를 다시 열어 최신 상태를 확인하세요.
+
+발신 호스트는 해당 세션에 결과를 기록하고 Regent에 fact ID를 반환합니다.
+실패를 보고하려면 `--outcome failed`를 지정하세요. 연결이 끊기면
+`aidememo-handoff status "$id"`로 상태를 확인하고 같은 본문과 성공·실패 여부로
+`result`를 재시도할 수 있습니다. 근거만 저장됐다면 기존 ID로 반환을 마무리합니다.
+현재 결과를 다시 보내도 기록 버전과 반환 시각은 유지됩니다. 완료한 작업은 본문이나
+성공·실패 여부를 변경할 수 없습니다. 실패를 보고한 작업은 나중에 새 결과를
+보고하거나 성공으로 마무리할 수 있습니다.
+
+fact ID를 알고 있다면 성공·실패 여부를 그대로 지정해
+`aidememo-handoff return "$id" "$fact_id"`로 재시도할 수도 있습니다.
+개인정보 필터가 저장된 본문을 바꾼 경우에는 ID를 사용하세요.
+
 ## 유지되는 것
 
 | 워크플로에 유지 | 작업자와 함께 변경 |

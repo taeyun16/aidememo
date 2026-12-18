@@ -126,34 +126,15 @@ if [[ ! -x node_modules/.bin/napi ]]; then
     if [[ -f package-lock.json ]]; then
         run npm ci --prefer-offline --no-audit --fund=false
     else
-        # The root wrapper depends on platform packages that do not exist in
-        # npm until the first release. npm therefore cannot create a complete
-        # lockfile during bootstrap; use the same install path as the publish
-        # script until those packages are available.
         run npm install --prefer-offline --no-audit --fund=false
     fi
 fi
 run_labeled "aidememo-napi version gate" "$ROOT_DIR/scripts/aidememo-napi-version.sh"
+rm -f aidememo-napi.*.node aidememo-napi-*.tgz
 run npm run build
 run npm test
 
-node_file="$(find "$NAPI_DIR" -maxdepth 1 -type f -name 'aidememo-napi.*.node' | head -n 1)"
-if [[ -z "$node_file" ]]; then
-    echo "missing built aidememo-napi.*.node file" >&2
-    exit 1
-fi
-node_base="$(basename "$node_file")"
-platform_pkg="${node_base%.node}"
-platform_pkg="${platform_pkg/./-}"
-platform_dir="$NAPI_DIR/npm/$platform_pkg"
-if [[ ! -f "$platform_dir/package.json" ]]; then
-    echo "missing platform package scaffold: $platform_dir/package.json" >&2
-    exit 1
-fi
-cp "$node_file" "$platform_dir/$node_base"
-
-rm -f aidememo-napi-*.tgz
-run_capture pack_json "npm pack root aidememo-napi" npm pack --json
+run_capture pack_json "npm pack aidememo-napi" npm pack --json
 
 package_file="$(PACK_JSON="$pack_json" python3 - <<'PY'
 import json
@@ -166,39 +147,19 @@ files = {item["path"] for item in payload[0].get("files", [])}
 required = {"package.json", "README.md", "index.js", "index.d.ts"}
 missing = sorted(required - files)
 if missing:
-    raise SystemExit(f"root package missing required files: {missing}")
+    raise SystemExit(f"package missing required files: {missing}")
 node_files = sorted(path for path in files if path.endswith(".node"))
-if node_files:
-    raise SystemExit(f"root package must not include platform binaries: {node_files}")
+if len(node_files) < 1:
+    raise SystemExit("package must include at least one built .node binary")
 print(payload[0]["filename"])
 PY
 )"
 
 test -f "$package_file"
 
-cd "$platform_dir"
-rm -f "$platform_pkg"-*.tgz
-run_capture platform_pack_json "npm pack $platform_pkg" npm pack --json
-platform_package_file="$(PACK_JSON="$platform_pack_json" NODE_BASE="$node_base" python3 - <<'PY'
-import json
-import os
-
-payload = json.loads(os.environ["PACK_JSON"])
-if not payload:
-    raise SystemExit("platform npm pack returned no package entries")
-files = {item["path"] for item in payload[0].get("files", [])}
-required = {"package.json", "README.md", os.environ["NODE_BASE"]}
-missing = sorted(required - files)
-if missing:
-    raise SystemExit(f"platform package missing required files: {missing}")
-print(payload[0]["filename"])
-PY
-)"
-test -f "$platform_package_file"
-
 tmp_project="$(mktemp -d)"
 cd "$tmp_project"
-run_labeled "npm install packed aidememo-napi tarballs" npm install --offline --ignore-scripts --package-lock=false --no-audit --fund=false --omit=optional "$NAPI_DIR/$package_file" "$platform_dir/$platform_package_file"
+run_labeled "npm install packed aidememo-napi tarball" npm install --offline --ignore-scripts --package-lock=false --no-audit --fund=false "$NAPI_DIR/$package_file"
 run_labeled "verify installed aidememo-napi" node -e "const aidememo = require('aidememo-napi'); console.log('installed aidememo-napi version:', aidememo.version())"
 
-echo "OK: aidememo-napi package smoke passed (root=$NAPI_DIR/$package_file platform=$platform_pkg)"
+echo "OK: aidememo-napi package smoke passed (tarball=$NAPI_DIR/$package_file)"

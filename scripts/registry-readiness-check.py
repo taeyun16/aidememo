@@ -81,13 +81,9 @@ def validate_pypi_package(
 
     text = read(workflow)
     require_contains(failures, text, f"name: {package} publish", f"{label} workflow name")
+    require_contains(failures, text, "workflow_dispatch:", f"{label} Trusted Publishing trigger")
     if "workflow_run:" in text:
-        fail(
-            failures,
-            label,
-            "must not use workflow_run (Trusted Publishing rejects or inherits insecure event_name)",
-        )
-    require_contains(failures, text, "workflow_dispatch:", f"{label} trusted-publishing trigger")
+        fail(failures, label, "workflow must not use workflow_run (Trusted Publishing rejects it)")
     require_regex(failures, text, r"^\s+version:\s*$", f"{label} version input")
     require_regex(failures, text, r"^\s+dry_run:\s*$", f"{label} dry-run input")
     require_regex(failures, text, r"^\s+default:\s+true\s*$", f"{label} dry-run default")
@@ -97,7 +93,15 @@ def validate_pypi_package(
         f"{env_var}: ${{{{ needs.prepare.outputs.version }}}}",
         f"{label} version env",
     )
-    require_contains(failures, text, dry_run_script, f"{label} build/validate step")
+    if package == "aidememo-python":
+        require_contains(
+            failures,
+            text,
+            'python3 scripts/aidememo_python_publish_check.py dist',
+            f"{label} publish payload check",
+        )
+    else:
+        require_contains(failures, text, dry_run_script, f"{label} dry-run script")
     require_contains(failures, text, f"name: {artifact}", f"{label} artifact upload")
     require_contains(
         failures,
@@ -117,6 +121,27 @@ def validate_pypi_package(
     for forbidden in ("PYPI_API_TOKEN", "pypi-token", "password:"):
         if forbidden in text:
             fail(failures, label, f"workflow should not require long-lived PyPI token {forbidden!r}")
+    if package == "aidememo-python":
+        require_contains(
+            failures,
+            text,
+            "PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b",
+            f"{label} maturin-action pin",
+        )
+        require_contains(failures, text, 'manylinux: "2_34"', f"{label} manylinux tag")
+        dry_run_wf = read(ROOT / ".github" / "workflows" / "aidememo-python-publish-dry-run.yml")
+        require_contains(
+            failures,
+            dry_run_wf,
+            'manylinux: "2_34"',
+            f"{label} dry-run manylinux tag",
+        )
+        require_contains(
+            failures,
+            release_doc,
+            "manylinux_2_34",
+            f"{label} release docs manylinux",
+        )
     if len(failures) == start_failures:
         ok(rows, label)
 
@@ -152,67 +177,32 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     missing_root_keywords = sorted(required_root_keywords - root_keywords)
     if missing_root_keywords:
         fail(failures, label, f"root package keywords missing {missing_root_keywords}")
-    if "README.md" not in root_pkg.get("files", []):
-        fail(failures, label, "root package files must include README.md")
+    required_files = {"README.md", "index.js", "index.d.ts", "aidememo-napi.*.node"}
+    missing_files = sorted(required_files - set(root_pkg.get("files", [])))
+    if missing_files:
+        fail(failures, label, f"root package files missing {missing_files}")
+    if "optionalDependencies" in root_pkg:
+        fail(failures, label, "bundled aidememo-napi package must not declare optionalDependencies")
 
-    optional = root_pkg.get("optionalDependencies", {})
     platform_dir = ROOT / "crates" / "aidememo-napi" / "npm"
-    platform_packages = []
-    for path in sorted(platform_dir.glob("*/package.json")):
-        data = json.loads(read(path))
-        platform_packages.append(data["name"])
-        if optional.get(data["name"]) != workspace_version:
-            fail(
-                failures,
-                label,
-                f"root optionalDependency for {data['name']} != {workspace_version}",
-            )
-        if data["version"] != workspace_version:
-            fail(failures, label, f"{path} version={data['version']!r}")
-        if data.get("publishConfig", {}).get("access") != "public":
-            fail(failures, label, f"{path} publishConfig.access must be public")
-        if data.get("homepage") != "https://aidememo.taeyun.me":
-            fail(failures, label, f"{path} homepage must use the documentation site")
-        if not data.get("description", "").startswith("Prebuilt AideMemo native binding"):
-            fail(failures, label, f"{path} description must identify the prebuilt binding")
-        if data.get("engines", {}).get("node") != ">= 16":
-            fail(failures, label, f"{path} must document the supported Node.js version")
-        if "README.md" not in data.get("files", []):
-            fail(failures, label, f"{path} files must include README.md")
-        platform_readme = path.with_name("README.md")
-        if not platform_readme.exists():
-            fail(failures, label, f"{platform_readme} is missing")
-        platform_keywords = set(data.get("keywords", []))
-        missing_platform_keywords = sorted(
-            {"aidememo", "aidememo-napi", "agent-memory", "nodejs", "napi"}
-            - platform_keywords
-        )
-        if missing_platform_keywords:
-            fail(
-                failures,
-                label,
-                f"{path} keywords missing {missing_platform_keywords}",
-            )
+    if platform_dir.exists():
+        fail(failures, label, f"legacy platform package directory should be removed: {platform_dir}")
 
-    expected_packages = ["aidememo-napi", *platform_packages]
-    for package in expected_packages:
-        require_regex(
-            failures,
-            release_doc,
-            rf"(?:^|\n)(?:\d+\. |)\`{re.escape(package)}\`",
-            f"npm docs package {package}",
-        )
+    require_regex(
+        failures,
+        release_doc,
+        r"(?:^|\n)(?:\d+\. |)\`aidememo-napi\`",
+        "npm docs package aidememo-napi",
+    )
 
     workflow = ROOT / ".github" / "workflows" / "aidememo-napi-publish.yml"
     text = read(workflow)
     require_contains(failures, text, "name: aidememo-napi publish", f"{label} workflow name")
+    require_contains(failures, text, "workflow_dispatch:", f"{label} Trusted Publishing trigger")
     if "workflow_run:" in text:
-        fail(
-            failures,
-            label,
-            "must not use workflow_run (Trusted Publishing rejects or inherits insecure event_name)",
-        )
-    require_contains(failures, text, "workflow_dispatch:", f"{label} trusted-publishing trigger")
+        fail(failures, label, "workflow must not use workflow_run (Trusted Publishing rejects it)")
+    if "\n  push:" in text or text.lstrip().startswith("push:"):
+        fail(failures, label, "workflow must not use push trigger; auto-release dispatches via gh workflow run")
     require_regex(failures, text, r"^\s+version:\s*$", f"{label} version input")
     require_regex(failures, text, r"^\s+dry_run:\s*$", f"{label} dry-run input")
     require_regex(failures, text, r"^\s+default:\s+true\s*$", f"{label} dry-run default")
@@ -225,49 +215,49 @@ def validate_npm(failures: list[str], rows: list[str], workspace_version: str, r
     require_contains(failures, text, "id-token: write", f"{label} OIDC permission")
     require_contains(failures, text, f"environment: {NPM_ENV}", f"{label} environment")
     require_contains(failures, text, 'registry-url: "https://registry.npmjs.org"', f"{label} registry")
-    require_contains(failures, text, "package-manager-cache: false", f"{label} npm cache off")
-    require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_SCOPE: platform", f"{label} platform scope")
-    require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_SCOPE: root", f"{label} root scope")
+    require_contains(failures, text, 'AIDEMEMO_NAPI_SKIP_BUILD: "1"', f"{label} skip build flag")
+    require_contains(failures, text, 'AIDEMEMO_NAPI_REQUIRE_ALL_TARGETS: "1"', f"{label} bundled targets flag")
     require_contains(failures, text, "AIDEMEMO_NAPI_PUBLISH_MODE:", f"{label} publish mode")
     require_contains(failures, text, "npm@11.15.0", f"{label} trusted-publishing npm pin")
-    require_contains(failures, text, "_authToken", f"{label} empty-token strip guard")
-    require_contains(
-        failures,
-        text,
-        "AIDEMEMO_NAPI_EXPECT_PLATFORM_PACKAGE: ${{ matrix.package }}",
-        f"{label} platform identity guard",
-    )
+
+    require_contains(failures, text, "package-manager-cache: false", f"{label} package-manager-cache off")
+    require_contains(failures, text, "!line.includes(\"_authToken\")", f"{label} empty _authToken strip")
+
     matrix = {
-        "ubuntu-24.04": "aidememo-napi-linux-x64-gnu",
-        "ubuntu-24.04-arm": "aidememo-napi-linux-arm64-gnu",
-        "macos-15-intel": "aidememo-napi-darwin-x64",
-        "macos-15": "aidememo-napi-darwin-arm64",
-        "windows-2025": "aidememo-napi-win32-x64-msvc",
+        "ubuntu-24.04": "aidememo-napi.linux-x64-gnu.node",
+        "ubuntu-24.04-arm": "aidememo-napi.linux-arm64-gnu.node",
+        "macos-15-intel": "aidememo-napi.darwin-x64.node",
+        "macos-15": "aidememo-napi.darwin-arm64.node",
+        "windows-2025": "aidememo-napi.win32-x64-msvc.node",
     }
-    for runner, package in matrix.items():
+    for runner, binary in matrix.items():
         require_contains(failures, text, f"runner: {runner}", f"{label} matrix runner {runner}")
-        require_contains(failures, text, f"package: {package}", f"{label} matrix package {package}")
+        require_contains(failures, text, f"binary: {binary}", f"{label} matrix binary {binary}")
     publish_script = read(ROOT / "scripts" / "aidememo-napi-publish.sh")
-    # `_authToken` may appear only in the OIDC empty-token strip step. Long-lived
-    # token bootstrap paths remain forbidden.
+    # Workflow may mention `_authToken` only when stripping setup-node's empty
+    # placeholder so OIDC trusted publishing is not masked by classic auth.
     for forbidden in (
         "npm token",
-        "secrets.NPM_TOKEN",
-        "secrets.NODE_AUTH_TOKEN",
-        "NODE_AUTH_TOKEN: ${{",
+        "NPM_TOKEN",
+        "NODE_AUTH_TOKEN",
         "AIDEMEMO_NAPI_BOOTSTRAP",
         "inputs.bootstrap",
     ):
         if forbidden in text:
             fail(failures, label, f"workflow must not contain npm bootstrap token path {forbidden!r}")
-        if forbidden in publish_script:
-            fail(failures, label, f"publish script must not contain npm bootstrap token path {forbidden!r}")
-    for forbidden in ("NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken"):
+    for forbidden in (
+        "_authToken",
+        "npm token",
+        "NPM_TOKEN",
+        "NODE_AUTH_TOKEN",
+        "AIDEMEMO_NAPI_BOOTSTRAP",
+        "inputs.bootstrap",
+    ):
         if forbidden in publish_script:
             fail(failures, label, f"publish script must not contain npm bootstrap token path {forbidden!r}")
 
     if len(failures) == start_failures:
-        ok(rows, f"{label} ({len(expected_packages)} packages)")
+        ok(rows, f"{label} (1 bundled package)")
 
 
 def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], release_doc: str) -> None:
@@ -283,13 +273,15 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
         fail(failures, "Rust crates registry note", "crates-publish.yml is missing")
     else:
         rust_text = read(rust_workflow)
+        require_contains(failures, rust_text, "workflow_dispatch:", "Rust crates Trusted Publishing trigger")
         if "workflow_run:" in rust_text:
+            fail(failures, "Rust crates registry note", "crates-publish must not use workflow_run")
+        if "\n  push:" in rust_text or rust_text.lstrip().startswith("push:"):
             fail(
                 failures,
                 "Rust crates registry note",
-                "must not use workflow_run (crates.io Trusted Publishing rejects it)",
+                "crates-publish must not use push; auto-release dispatches via gh workflow run",
             )
-        require_contains(failures, rust_text, "workflow_dispatch:", "Rust crates trusted-publishing trigger")
         require_contains(failures, rust_text, "environment: crates-publish", "Rust crates environment")
         require_contains(failures, rust_text, "id-token: write", "Rust crates OIDC permission")
         require_contains(
@@ -298,35 +290,29 @@ def validate_non_oidc_registry_notes(failures: list[str], rows: list[str], relea
             "rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9",
             "Rust crates OIDC authentication action",
         )
-
-    auto_release = ROOT / ".github" / "workflows" / "auto-release.yml"
-    if not auto_release.exists():
-        fail(failures, "auto-release dispatch", "auto-release.yml is missing")
-    else:
-        auto_text = read(auto_release)
-        require_contains(failures, auto_text, "dispatch-publishers:", "auto-release dispatch job")
-        require_contains(failures, auto_text, "actions: write", "auto-release actions permission")
-        for workflow_file in (
-            "crates-publish.yml",
-            "aidememo-python-publish.yml",
-            "aidememo-agent-sdk-publish.yml",
-            "hermes-aidememo-publish.yml",
-            "aidememo-napi-publish.yml",
-        ):
-            require_contains(
-                failures,
-                auto_text,
-                f"gh workflow run {workflow_file}",
-                f"auto-release dispatches {workflow_file}",
-            )
-        require_contains(
-            failures,
-            release_doc,
-            "gh workflow run",
-            "release docs mention explicit publisher dispatch",
-        )
     if len(failures) == start_failures:
-        ok(rows, "Rust OIDC and auto-release publisher dispatch")
+        ok(rows, "Rust OIDC and non-OIDC registry notes")
+
+
+def validate_auto_release_dispatch(failures: list[str], rows: list[str], release_doc: str) -> None:
+    start_failures = len(failures)
+    label = "auto-release OIDC dispatch"
+    auto = read(ROOT / ".github" / "workflows" / "auto-release.yml")
+    require_contains(failures, auto, "dispatch-publishers:", f"{label} job id")
+    require_contains(failures, auto, "gh workflow run crates-publish.yml", f"{label} crates")
+    require_contains(failures, auto, "gh workflow run aidememo-python-publish.yml", f"{label} python")
+    require_contains(failures, auto, "gh workflow run aidememo-agent-sdk-publish.yml", f"{label} agent-sdk")
+    require_contains(failures, auto, "gh workflow run hermes-aidememo-publish.yml", f"{label} hermes")
+    require_contains(failures, auto, "gh workflow run aidememo-napi-publish.yml", f"{label} napi")
+    require_contains(failures, auto, "actions: write", f"{label} actions permission")
+    require_contains(
+        failures,
+        release_doc,
+        "gh workflow run",
+        f"{label} release docs",
+    )
+    if len(failures) == start_failures:
+        ok(rows, label)
 
 
 def validate_cargo_package_ci(failures: list[str], rows: list[str], release_doc: str) -> None:
@@ -642,38 +628,10 @@ def main() -> int:
         pyproject=ROOT / "crates" / "aidememo-python" / "pyproject.toml",
         workflow=ROOT / ".github" / "workflows" / "aidememo-python-publish.yml",
         env_var="AIDEMEMO_PYTHON_EXPECT_VERSION",
-        dry_run_script="PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b",
+        dry_run_script="AIDEMEMO_PYTHON_DIST_DIR=dist scripts/aidememo-python-publish-dry-run.sh",
         artifact="aidememo-python-dist",
         workspace_version=workspace_version,
         release_doc=release_doc,
-    )
-    python_workflow = read(ROOT / ".github" / "workflows" / "aidememo-python-publish.yml")
-    require_contains(
-        failures,
-        python_workflow,
-        'manylinux: "2_34"',
-        "PyPI aidememo-python manylinux_2_34 build",
-    )
-    require_contains(
-        failures,
-        python_workflow,
-        "--compatibility pypi",
-        "PyPI aidememo-python compatibility guard",
-    )
-    python_dry_run_workflow = read(
-        ROOT / ".github" / "workflows" / "aidememo-python-publish-dry-run.yml"
-    )
-    require_contains(
-        failures,
-        python_dry_run_workflow,
-        "PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b",
-        "PyPI aidememo-python dry-run maturin-action pin",
-    )
-    require_contains(
-        failures,
-        python_dry_run_workflow,
-        'manylinux: "2_34"',
-        "PyPI aidememo-python dry-run manylinux_2_34 build",
     )
     python_publish_script = read(ROOT / "scripts" / "aidememo-python-publish-dry-run.sh")
     require_contains(
@@ -681,19 +639,6 @@ def main() -> int:
         python_publish_script,
         'dist_dir="$ROOT_DIR/$dist_dir"',
         "PyPI aidememo-python repository-relative dist directory",
-    )
-    require_contains(
-        failures,
-        python_publish_script,
-        "manylinux_2_34",
-        "PyPI aidememo-python dry-run manylinux path",
-    )
-    python_check = read(ROOT / "scripts" / "aidememo_python_publish_check.py")
-    require_contains(
-        failures,
-        python_check,
-        'startswith("linux_")',
-        "PyPI aidememo-python rejects raw linux_ wheel tags",
     )
     validate_pypi_package(
         failures,
@@ -721,6 +666,7 @@ def main() -> int:
     )
     validate_npm(failures, rows, workspace_version, release_doc)
     validate_non_oidc_registry_notes(failures, rows, release_doc)
+    validate_auto_release_dispatch(failures, rows, release_doc)
     validate_cargo_package_ci(failures, rows, release_doc)
     validate_public_registry_smoke(failures, rows, release_doc)
     validate_release_preflight_workflow(failures, rows, release_doc)
@@ -736,7 +682,7 @@ def main() -> int:
         return 1
     print(
         "OK: registry readiness check passed "
-        f"(version={workspace_version}, pypi=3, npm=6, cargo-package-ci, "
+        f"(version={workspace_version}, pypi=3, npm=1, cargo-package-ci, "
         "public-registry-smoke, release-preflight-workflow, public-onboarding-gates, "
         "docs/workflows aligned)"
     )

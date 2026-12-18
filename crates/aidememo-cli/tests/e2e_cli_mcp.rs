@@ -610,3 +610,52 @@ fn e2e_sync_export_import_branch_backup_osc7577_and_backend_selection() {
         String::from_utf8_lossy(&run_worker.stderr)
     );
 }
+
+#[test]
+fn e2e_mcp_handoff_auto_session_and_upstream_fields() {
+    let c = TestCtx::new("mcp-handoff-auto.sqlite");
+    let responses = c.mcp_stdio_batch(&[
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}
+        }),
+        mcp_call_req(
+            2,
+            "aidememo_handoff",
+            json!({
+                "dispatch": true,
+                "auto_session": true,
+                "from_actor": "regent",
+                "to_actor": "reviewer",
+                "source_id": "rex-tab:window:10",
+                "focus": "Check auto_session handoff via MCP",
+                "done_when": "Review recorded",
+                "upstream_system": "regent",
+                "upstream_task_id": "ws-10",
+                "upstream_board_id": "fleet-a"
+            }),
+        ),
+        mcp_call_req(
+            3,
+            "aidememo_handoff_inbox",
+            json!({
+                "action": "board",
+                "actor_id": "reviewer"
+            }),
+        ),
+    ]);
+
+    assert_eq!(responses.len(), 3);
+    let handoff = mcp_tool_payload(&responses[1]);
+    let sid = handoff["session_id"].as_str().expect("session_id");
+    assert!(sid.starts_with("session-"), "unexpected session_id: {sid}");
+    assert!(handoff["handoff_id"].as_str().is_some());
+    assert_eq!(handoff["dispatched"], true);
+    assert_eq!(handoff["upstream_system"], "regent");
+    assert_eq!(handoff["upstream_task_id"], "ws-10");
+    assert_eq!(handoff["upstream_board_id"], "fleet-a");
+
+    let board = mcp_tool_payload(&responses[2]);
+    assert_eq!(board["lanes"]["ready"], 1);
+    assert_eq!(board["assignments"][0]["lifecycle_owner"], "regent");
+}

@@ -254,43 +254,64 @@ fn session_resume(
     json: bool,
 ) -> Result<String, AideMemoError> {
     let source_id = resolve_cli_source_id(source_id.as_deref(), false, store_path, &config);
-    with_wiki(store_path, config, |wiki| {
-        let entity = wiki.entity_get_scoped(session.trim(), source_id.as_deref())?;
-        if entity.entity_type.to_string() != "session" {
-            return Err(AideMemoError::InvalidInput(format!(
-                "{} is a {} entity, not a session",
-                entity.name, entity.entity_type
-            )));
+    #[derive(serde::Deserialize)]
+    struct ResumeEntity {
+        name: String,
+        #[serde(rename = "type")]
+        kind: String,
+        source_page: Option<String>,
+    }
+    let entity = if let Some(url) = cmd::rex::cluster::session_primary(&config, false)? {
+        let mut args = serde_json::json!({"name": session.trim()});
+        if let Some(source) = &source_id {
+            args["source_id"] = serde_json::json!(source);
         }
-        cmd::rex::bind_current_rex_session_best_effort(
-            store_path,
-            &entity.name,
-            source_id.as_deref(),
-            None,
+        let raw = crate::call_primary_tool(&url, "aidememo_entity_get", args)?;
+        serde_json::from_str::<ResumeEntity>(&raw).map_err(|source| AideMemoError::Deserialize {
+            context: "Primary session resume".into(),
+            source,
+        })?
+    } else {
+        let wiki = aidememo_core::AideMemo::open(store_path, config)?;
+        let record = wiki.entity_get_scoped(session.trim(), source_id.as_deref())?;
+        ResumeEntity {
+            name: record.name,
+            kind: record.entity_type.to_string(),
+            source_page: record.source_page,
+        }
+    };
+    if entity.kind != "session" {
+        return Err(AideMemoError::InvalidInput(format!(
+            "{} is a {} entity, not a session",
+            entity.name, entity.kind
+        )));
+    }
+    cmd::rex::bind_current_rex_session_best_effort(
+        store_path,
+        &entity.name,
+        source_id.as_deref(),
+        None,
+    );
+    let exports = cmd::artifacts::session_resume_exports(&entity.name, source_id.as_deref());
+    if json {
+        return to_json(
+            &serde_json::json!({
+                "session_id": entity.name, "topic": entity.source_page, "source_id": source_id,
+                "env": { "AIDEMEMO_SESSION_ID": entity.name, "AIDEMEMO_SOURCE_ID": source_id },
+                "export": exports,
+            }),
+            "session resume (json)",
         );
-        let exports = cmd::artifacts::session_resume_exports(&entity.name, source_id.as_deref());
-        if json {
-            return to_json(
-                &serde_json::json!({
-                    "session_id": entity.name,
-                    "topic": entity.source_page,
-                    "source_id": source_id,
-                    "env": { "AIDEMEMO_SESSION_ID": entity.name, "AIDEMEMO_SOURCE_ID": source_id },
-                    "export": exports,
-                }),
-                "session resume (json)",
-            );
-        }
-        let topic = entity
-            .source_page
-            .as_deref()
-            .unwrap_or("-")
-            .replace(['\r', '\n'], " ");
-        Ok(format!(
-            "# aidememo resume: {topic}\n# id: {}\n{exports}",
-            entity.name
-        ))
-    })
+    }
+    let topic = entity
+        .source_page
+        .as_deref()
+        .unwrap_or("-")
+        .replace(['\r', '\n'], " ");
+    let name = entity.name.replace(['\r', '\n'], " ");
+    Ok(format!(
+        "# aidememo resume: {topic}\n# id: {name}\n{exports}"
+    ))
 }
 
 fn session_list(
@@ -374,64 +395,102 @@ fn session_handoff(
     json: bool,
 ) -> Result<String, AideMemoError> {
     let source_id = resolve_cli_source_id(args.source_id.as_deref(), true, store_path, &config);
-    with_wiki(store_path, config, |wiki| {
-        let (from_agent, from_profile) = cmd::artifacts::resolve_agent_endpoint(
-            "from",
-            args.from_route.as_deref(),
-            args.from_agent.as_deref(),
-            args.from_profile.as_deref(),
-        )?;
-        let (to_agent, to_profile) = cmd::artifacts::resolve_agent_endpoint(
-            "to",
-            args.to_route.as_deref(),
-            args.to_agent.as_deref(),
-            args.to_profile.as_deref(),
-        )?;
-        let req = AgentHandoffRequest {
-            session: args.session,
-            limit: args.limit.unwrap_or(40),
-            include_superseded: args.include_superseded,
-            source_id,
-            from_actor: cmd::handoff::actor_id(args.from_actor.as_deref()),
-            to_actor: clean_value(args.to_actor.as_deref()),
-            from_agent,
-            from_profile,
-            to_agent,
-            to_profile,
-            focus: args.focus,
-            done_when: args.done_when,
-            upstream_task_id: env_value("HERMES_KANBAN_TASK"),
-            upstream_board_id: env_value("HERMES_KANBAN_BOARD"),
-            dispatch: args.dispatch,
-            target_host: None,
-            target_rex_session: None,
-            target_rex_tab: None,
-            workspace_hint: None,
-            git_base_commit: None,
-            git_patch: None,
-            missing_from_actor_msg: "--dispatch requires --from-actor or AIDEMEMO_ACTOR_ID",
-            missing_to_actor_msg: "--dispatch requires --to-actor",
-        };
-        let outcome = execute_agent_handoff(&wiki, req)?;
-        let meta = outcome.metadata_json(false);
-        let wrote_file = args.output.is_some();
-        let mut rendered = cmd::artifacts::write_artifact_or_stdout(
-            args.output.as_deref(),
-            outcome.artifact.body,
-            json,
-            meta,
-        )?;
-        if wrote_file && !json {
-            rendered.push_str(&format!("\nResume: {}", outcome.resume_command));
-        }
-        if !json && let Some(a) = outcome.assignment {
-            rendered.push_str(&format!(
-                "\nAssignment: {} -> {} [{}]",
-                a.from_actor, a.to_actor, a.handoff_id
+    // Preview is a local export. An explicit dispatch uses the same ledger
+    // as handoff send and must never fall through to a local write.
+    let primary = if args.dispatch {
+        cmd::rex::cluster::session_primary(&config, false)?
+    } else {
+        None
+    };
+    let (from_agent, from_profile) = cmd::artifacts::resolve_agent_endpoint(
+        "from",
+        args.from_route.as_deref(),
+        args.from_agent.as_deref(),
+        args.from_profile.as_deref(),
+    )?;
+    let (to_agent, to_profile) = cmd::artifacts::resolve_agent_endpoint(
+        "to",
+        args.to_route.as_deref(),
+        args.to_agent.as_deref(),
+        args.to_profile.as_deref(),
+    )?;
+    let req = AgentHandoffRequest {
+        idempotency_key: None,
+        session: args.session.or_else(|| env_value("AIDEMEMO_SESSION_ID")),
+        limit: args.limit.unwrap_or(40),
+        include_superseded: args.include_superseded,
+        source_id,
+        from_actor: cmd::handoff::actor_id(args.from_actor.as_deref()),
+        to_actor: clean_value(args.to_actor.as_deref()),
+        from_agent,
+        from_profile,
+        to_agent,
+        to_profile,
+        focus: args.focus,
+        done_when: args.done_when,
+        upstream_system: env_value("HERMES_KANBAN_TASK").map(|_| "hermes_kanban".to_string()),
+        upstream_task_id: env_value("HERMES_KANBAN_TASK"),
+        upstream_board_id: env_value("HERMES_KANBAN_BOARD"),
+        dispatch: args.dispatch,
+        auto_session: false,
+        target_host: None,
+        target_rex_session: None,
+        target_rex_tab: None,
+        workspace_hint: None,
+        git_base_commit: None,
+        git_patch: None,
+        missing_from_actor_msg: "--dispatch requires --from-actor or AIDEMEMO_ACTOR_ID",
+        missing_to_actor_msg: "--dispatch requires --to-actor",
+    };
+    let (body, meta) = if let Some(url) = primary {
+        if req.from_actor.is_none() {
+            return Err(AideMemoError::InvalidInput(
+                req.missing_from_actor_msg.into(),
             ));
         }
-        Ok(rendered)
-    })
+        let mut params = serde_json::to_value(&req)
+            .map_err(|err| cmd::internal_err("serialize session handoff", err))?;
+        if let Some(fields) = params.as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
+        let raw = crate::call_primary_tool(&url, "aidememo_handoff", params)?;
+        let mut meta: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|err| cmd::internal_err("Primary session handoff response", err))?;
+        let Some(serde_json::Value::String(body)) = meta
+            .as_object_mut()
+            .and_then(|fields| fields.remove("content"))
+            .filter(|_| meta["handoff_id"].as_str().is_some_and(|id| !id.is_empty()))
+        else {
+            return Err(AideMemoError::Internal(
+                "Incomplete Primary handoff response. Check the outbox before retrying.".into(),
+            ));
+        };
+        (body, meta)
+    } else {
+        let wiki = aidememo_core::AideMemo::open(store_path, config)?;
+        let outcome = execute_agent_handoff(&wiki, req)?;
+        let meta = outcome.metadata_json(false);
+        (outcome.artifact.body, meta)
+    };
+    let mut suffix = String::new();
+    if !json {
+        if args.output.is_some()
+            && let Some(command) = meta["resume"]["command"].as_str()
+        {
+            suffix.push_str(&format!("\nResume: {command}"));
+        }
+        if let (Some(from), Some(to), Some(id)) = (
+            meta["from_actor"].as_str(),
+            meta["to_actor"].as_str(),
+            meta["handoff_id"].as_str(),
+        ) {
+            suffix.push_str(&format!("\nAssignment: {from} -> {to} [{id}]"));
+        }
+    }
+    let mut rendered =
+        cmd::artifacts::write_artifact_or_stdout(args.output.as_deref(), body, json, meta)?;
+    rendered.push_str(&suffix);
+    Ok(rendered)
 }
 
 pub(super) fn handle_profile(

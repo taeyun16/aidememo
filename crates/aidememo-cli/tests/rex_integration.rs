@@ -1867,3 +1867,307 @@ echo '{}'
         "frontend session-start missing tab memory:\n{ss_a_txt}"
     );
 }
+
+#[test]
+fn regent_primary_dispatch_resume_retry_and_return_without_local_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cfg = home.join("aidememo.toml");
+    fs::write(&cfg, "[search]\nauto_hybrid = false\n").unwrap();
+    let client = home.join("replica.sqlite");
+    let primary = home.join("primary.sqlite");
+    let token = home.join("token");
+    fs::write(&token, "test-regent-primary").unwrap();
+    let port = pick_free_port();
+    let url = format!("http://127.0.0.1:{port}");
+    let start = || {
+        let guard = ChildGuard(
+            base_cmd(home, &cfg, &primary)
+                .env("AIDEMEMO_SESSION_ID", "unrelated-server-session")
+                .env("HERMES_KANBAN_BOARD", "unrelated-board")
+                .args([
+                    "mcp-serve",
+                    "--port",
+                    &port.to_string(),
+                    "--auth-token-file",
+                ])
+                .arg(&token)
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_health(&url, Some("test-regent-primary"));
+        guard
+    };
+    let remote = || {
+        let mut c = base_cmd(home, &cfg, &client);
+        c.env("AIDEMEMO_PRIMARY_URL", &url)
+            .env("AIDEMEMO_PRIMARY_TOKEN_FILE", &token)
+            .arg("--json");
+        c
+    };
+    let run = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let send = [
+        "handoff",
+        "send",
+        "reviewer",
+        "--allow-unregistered",
+        "--auto-session",
+        "--source-id",
+        "rex-tab:w1",
+        "--from",
+        "regent",
+        "--upstream-system",
+        "regent",
+        "--upstream-task-id",
+        "host::w1",
+        "--idempotency-key",
+        "dispatch-1",
+        "--focus",
+        "Review",
+    ];
+    let local_only = base_cmd(home, &cfg, &client)
+        .args(send)
+        .arg("--require-primary")
+        .output()
+        .unwrap();
+    assert!(!local_only.status.success());
+    assert!(!client.exists());
+    let server = start();
+    let receipts = std::thread::scope(|scope| {
+        let requests: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| run(remote().args(send).arg("--require-primary"))))
+            .collect();
+        requests
+            .into_iter()
+            .map(|r| r.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let first = &receipts[0];
+    assert!(
+        receipts
+            .iter()
+            .all(|r| r["handoff_id"] == first["handoff_id"])
+    );
+    assert_eq!(receipts.iter().filter(|r| r["replayed"] == true).count(), 3);
+    assert!(first["upstream_board_id"].is_null());
+    let hid = first["handoff_id"].as_str().unwrap();
+    let session = first["session_id"].as_str().unwrap();
+    assert_ne!(session, "unrelated-server-session");
+    let accepted = run(remote().args(["handoff", "accept", hid, "--actor-id", "reviewer"]));
+    assert_eq!(accepted["resume"]["env"]["AIDEMEMO_SESSION_ID"], session);
+    drop(server);
+    let disconnected = remote()
+        .env("AIDEMEMO_SESSION_ID", session)
+        .args(["fact", "add", "Verified", "--entities", "Cache"])
+        .output()
+        .unwrap();
+    assert!(!disconnected.status.success());
+    assert!(String::from_utf8_lossy(&disconnected.stderr).contains("Primary unavailable"));
+    assert!(
+        !remote()
+            .args(["session", "resume", session])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!remote().args(send).output().unwrap().status.success());
+    let dispatch = [
+        "session",
+        "handoff",
+        "--dispatch",
+        "--from-actor",
+        "reviewer",
+        "--to-actor",
+        "peer",
+        "--source-id",
+        "rex-tab:w1",
+    ];
+    let offline = remote().args(dispatch).arg(session).output().unwrap();
+    assert!(!offline.status.success());
+    assert!(String::from_utf8_lossy(&offline.stderr).contains("Primary unavailable"));
+    assert!(
+        !remote()
+            .args(["handoff", "heartbeat", hid, "--actor-id", "reviewer"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!client.exists());
+    let _server = start();
+    let replay = run(remote().args(send));
+    assert_eq!(replay["handoff_id"], hid);
+    assert_eq!(replay["session_id"], session);
+    assert_eq!(replay["status"], "accepted");
+    assert_eq!(replay["replayed"], true);
+    let mut changed = send;
+    *changed.last_mut().unwrap() = "Different work";
+    assert!(!remote().args(changed).output().unwrap().status.success());
+    let resumed = run(remote().args(["session", "resume", session, "--source-id", "rex-tab:w1"]));
+    let mut fact = remote();
+    for (key, value) in resumed["env"].as_object().unwrap() {
+        fact.env(key, value.as_str().unwrap());
+    }
+    let result = run(fact.args([
+        "fact",
+        "add",
+        "Verified",
+        "--entities",
+        "Cache",
+        "--actor-id",
+        "reviewer",
+    ]));
+    let returned = run(remote().args([
+        "handoff",
+        "return",
+        hid,
+        "--actor-id",
+        "reviewer",
+        "--outcome",
+        "succeeded",
+        "--result-fact-id",
+        result["id"].as_str().unwrap(),
+    ]));
+    assert_eq!(returned["assignment"]["status"], "completed");
+    let board = run(remote().args(["handoff", "board", "--include-completed"]));
+    assert_eq!(board["assignments"].as_array().unwrap().len(), 1);
+
+    let packet = home.join("review.md");
+    let sent = run(remote()
+        .env("AIDEMEMO_SESSION_ID", session)
+        .args(dispatch)
+        .arg("--output")
+        .arg(&packet));
+    assert_eq!(sent["session_id"], session);
+    assert_eq!(sent["dispatched"], true);
+    assert!(sent.get("content").is_none());
+    assert!(fs::read_to_string(packet).unwrap().contains("Verified"));
+    let inbox = run(remote().args(["handoff", "inbox", "--actor-id", "peer"]));
+    assert_eq!(inbox["assignments"][0]["handoff_id"], sent["handoff_id"]);
+    assert!(!client.exists());
+    let sessions = run(base_cmd(home, &cfg, &primary).args(["--json", "session", "list"]));
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn disconnected_primary_keeps_session_facts_out_of_local_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cfg = home.join("aidememo.toml");
+    fs::write(&cfg, "[search]\nauto_hybrid = false\n").unwrap();
+    let client = home.join("client.sqlite");
+    let url = format!("http://127.0.0.1:{}", pick_free_port());
+    let call = |id, name: &str, arguments: Value| {
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name, "arguments":arguments}
+        })
+    };
+    let results = mcp_stdio_batch(
+        home,
+        &cfg,
+        &client,
+        &[("AIDEMEMO_PRIMARY_URL", &url)],
+        &[
+            call(
+                1,
+                "aidememo_fact_add",
+                serde_json::json!({"content":"remote result", "session_id":"remote"}),
+            ),
+            call(
+                2,
+                "aidememo_fact_add_many",
+                serde_json::json!({"items":[
+                    {"content":"batch prefix"}, {"content":"result", "session_id":"remote"}
+                ]}),
+            ),
+            call(
+                3,
+                "aidememo_fact_add",
+                serde_json::json!({"content":"local note"}),
+            ),
+        ],
+    );
+    assert_eq!(results.len(), 3);
+    for response in &results[..2] {
+        assert_eq!(response["error"]["code"], -32000);
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Primary unavailable")
+        );
+    }
+    let list = base_cmd(home, &cfg, &client)
+        .args(["--json", "fact", "list"])
+        .output()
+        .unwrap();
+    let facts: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(facts.as_array().unwrap().len(), 1);
+    assert_eq!(facts[0]["content"], "local note");
+}
+
+#[test]
+fn regent_keyed_requests_validate_before_writing_and_filter_before_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cfg = home.join("config.toml");
+    let store = home.join("test.sqlite");
+    let call = |id: u32, name: &str, arguments: Value| {
+        serde_json::json!({
+            "jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}
+        })
+    };
+    let mut args = serde_json::json!({"dispatch":true,"auto_session":true,"from_actor":"regent",
+        "source_id":"rex-tab:w1","upstream_system":"regent","idempotency_key":"k1",
+        "git_patch":"private","workspace":"/private/repo"});
+    let send = |id, args| call(id, "aidememo_handoff", args);
+    let mut batch = vec![send(1, args.clone())];
+    args["to_actor"] = "reviewer".into();
+    batch.push(send(2, args.clone()));
+    batch.push(send(3, args.clone()));
+    args["idempotency_key"] = "k2".into();
+    args["upstream_system"] = "other".into();
+    batch.push(send(4, args));
+    batch.push(call(
+        5,
+        "aidememo_handoff_inbox",
+        serde_json::json!({
+            "action":"board","upstream_system":"regent","compact":true,"limit":1
+        }),
+    ));
+    let results = mcp_stdio_batch(home, &cfg, &store, &[], &batch);
+    assert_eq!(results[0]["result"]["isError"], true);
+    let payload = |i: usize| {
+        serde_json::from_str::<Value>(results[i]["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(payload(1)["handoff_id"], payload(2)["handoff_id"]);
+    assert_eq!(payload(2)["replayed"], true);
+    assert_ne!(payload(3)["handoff_id"], payload(1)["handoff_id"]);
+    let board = payload(4);
+    let item = &board["assignments"][0]["assignment"];
+    assert_eq!(item["handoff_id"], payload(1)["handoff_id"]);
+    assert!(item.get("git_patch").is_none() && item.get("workspace_hint").is_none());
+    let out = base_cmd(home, &cfg, &store)
+        .args(["--json", "session", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

@@ -55,9 +55,7 @@ jobs:
           name: aidememo-napi-${{ matrix.os }}
           path: |
             crates/aidememo-napi/aidememo-napi-*.tgz
-            crates/aidememo-napi/npm/*/*.tgz
             crates/aidememo-napi/*.node
-            crates/aidememo-napi/npm/**/*.node
             crates/aidememo-napi/index.js
             crates/aidememo-napi/index.d.ts
           if-no-files-found: error

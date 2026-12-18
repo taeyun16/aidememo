@@ -28,6 +28,27 @@ pub enum HandoffSub {
         /// Upstream Hermes Kanban board; defaults to HERMES_KANBAN_BOARD
         #[bpaf(long("kanban-board"), argument("BOARD_ID"))]
         kanban_board: Option<String>,
+        /// Upstream orchestrator/control-plane system name (e.g. `regent`)
+        #[bpaf(long("upstream-system"), argument("SYSTEM"))]
+        upstream_system: Option<String>,
+        /// Upstream task/workstream ID (overrides --kanban-task)
+        #[bpaf(long("upstream-task-id"), argument("TASK_ID"))]
+        upstream_task_id: Option<String>,
+        /// Upstream board/group ID (overrides --kanban-board)
+        #[bpaf(long("upstream-board-id"), argument("BOARD_ID"))]
+        upstream_board_id: Option<String>,
+        /// Allow dispatching to an ad-hoc actor not registered via `aidememo agent add`
+        #[bpaf(long("allow-unregistered"), switch)]
+        allow_unregistered: bool,
+        /// Auto-create a tracked session entity if no session or AIDEMEMO_SESSION_ID exists
+        #[bpaf(long("auto-session"), switch)]
+        auto_session: bool,
+        /// Stable key for retries of this dispatch, scoped to source and sender
+        #[bpaf(long("idempotency-key"), argument("KEY"))]
+        idempotency_key: Option<String>,
+        /// Refuse local dispatch when no reachable Primary is configured
+        #[bpaf(long("require-primary"), switch)]
+        require_primary: bool,
         /// Send a sanitized 1-line wakeup prompt to the receiving Rex pane after dispatch
         #[bpaf(long("rex-wake"), switch)]
         rex_wake: bool,
@@ -212,6 +233,7 @@ pub enum HandoffSub {
 
 pub(super) fn handoff_command() -> impl Parser<Command> {
     handoff_sub()
+        .map(Box::new)
         .map(Command::Handoff)
         .to_options()
         .command("handoff")

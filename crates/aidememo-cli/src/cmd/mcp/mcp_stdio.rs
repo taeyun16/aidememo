@@ -110,22 +110,18 @@ fn inject_rex_tool_defaults(req_val: &mut Value, store_path: &Path, config: &Con
     if is_unscoped_sentinel(arguments.get("source_id")) {
         arguments.remove("source_id");
     } else if is_missing_or_blank(arguments.get("source_id")) {
-        let env_source_unset = std::env::var("AIDEMEMO_SOURCE_ID")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .is_none();
-        if env_source_unset {
-            let scoped = if is_write_tool(&tool_name) {
+        let env_source = crate::rex_tty::env_nonempty("AIDEMEMO_SOURCE_ID");
+        let scoped = env_source.as_deref().or_else(|| {
+            if is_write_tool(&tool_name) {
                 rex_scope.write_source_id.as_deref()
             } else if is_read_tool(&tool_name) {
                 rex_scope.read_source_id.as_deref()
             } else {
                 None
-            };
-            if let Some(sid) = scoped {
-                arguments.insert("source_id".into(), Value::String(sid.to_string()));
             }
+        });
+        if let Some(sid) = scoped {
+            arguments.insert("source_id".into(), Value::String(sid.to_string()));
         }
     }
 
@@ -141,12 +137,57 @@ fn inject_rex_tool_defaults(req_val: &mut Value, store_path: &Path, config: &Con
         }
     }
 
-    if (tool_name == "aidememo_fact_add" || tool_name == "aidememo_fact_add_many")
+    let fact_write = matches!(
+        tool_name.as_str(),
+        "aidememo_fact_add" | "aidememo_fact_add_many"
+    );
+    let actor_field = match tool_name.as_str() {
+        "aidememo_handoff" => Some("from_actor"),
+        "aidememo_handoff_inbox" | "aidememo_fact_add" | "aidememo_fact_add_many" => {
+            Some("actor_id")
+        }
+        _ => None,
+    };
+    if let Some(field) = actor_field
+        && is_missing_or_blank(arguments.get(field))
+        && let Some(actor) = crate::rex_tty::env_nonempty("AIDEMEMO_ACTOR_ID")
+    {
+        arguments.insert(field.into(), Value::String(actor));
+    }
+    if (fact_write
+        || (tool_name == "aidememo_handoff" && is_missing_or_blank(arguments.get("session"))))
         && is_missing_or_blank(arguments.get("session_id"))
-        && let Some(sess_id) = rex_scope.session_id
+        && let Some(sess_id) =
+            crate::rex_tty::env_nonempty("AIDEMEMO_SESSION_ID").or(rex_scope.session_id)
     {
         arguments.insert("session_id".into(), Value::String(sess_id));
     }
+}
+
+fn is_mutating_mcp_call(req_val: &Value) -> bool {
+    let Some(tool_name) = req_val.pointer("/params/name").and_then(Value::as_str) else {
+        return false;
+    };
+    if tool_name == "aidememo_handoff" {
+        let dispatch = req_val
+            .pointer("/params/arguments/dispatch")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let auto_session = req_val
+            .pointer("/params/arguments/auto_session")
+            .and_then(Value::as_bool)
+            == Some(true);
+        return dispatch || auto_session;
+    }
+    if tool_name == "aidememo_handoff_inbox" {
+        return matches!(
+            req_val
+                .pointer("/params/arguments/action")
+                .and_then(Value::as_str),
+            Some("accept" | "complete" | "return" | "heartbeat")
+        );
+    }
+    is_write_tool(tool_name) || tool_name == "aidememo_analytics_rebuild"
 }
 
 fn handle_jsonrpc_line(
@@ -178,20 +219,54 @@ fn handle_jsonrpc_line(
 
     if req_val.get("method").and_then(Value::as_str) == Some("tools/call") {
         inject_rex_tool_defaults(&mut req_val, store_path, config);
-        let is_local_topology_query = req_val.pointer("/params/name").and_then(Value::as_str)
-            == Some("aidememo_handoff_inbox")
+        let tool = req_val
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_local_topology_query = tool == "aidememo_handoff_inbox"
             && matches!(
                 req_val
                     .pointer("/params/arguments/action")
                     .and_then(Value::as_str),
                 Some("topology" | "hosts")
             );
-        if !is_local_topology_query
-            && let Some(primary_url) = crate::cmd::rex::active_primary_endpoint(config)
-        {
-            match crate::forward_mcp_jsonrpc(&primary_url, &req_val) {
+        let handoff_write = matches!(tool, "aidememo_handoff" | "aidememo_handoff_inbox")
+            && is_mutating_mcp_call(&req_val);
+        let session_fact =
+            crate::cmd::rex::cluster::is_session_fact(tool, &req_val["params"]["arguments"]);
+        let primary = if is_local_topology_query {
+            None
+        } else if handoff_write || session_fact {
+            match crate::cmd::rex::cluster::session_primary(config, false) {
+                Ok(url) => url,
+                Err(err) => {
+                    return serde_json::to_value(JsonRpcResponse::error(
+                        req_val.get("id").cloned().unwrap_or(Value::Null),
+                        -32000,
+                        &err.to_string(),
+                    ))
+                    .ok();
+                }
+            }
+        } else {
+            crate::cmd::rex::active_primary_endpoint(config)
+        };
+        if let Some(primary_url) = primary {
+            let token = crate::cmd::rex::cluster::resolve_token_for_url(&primary_url);
+            match crate::forward_mcp_jsonrpc(&primary_url, &req_val, token) {
                 Ok(resp_val) => return Some(resp_val),
                 Err(err) => {
+                    if is_mutating_mcp_call(&req_val) {
+                        let id = req_val.get("id").cloned().unwrap_or(Value::Null);
+                        return serde_json::to_value(JsonRpcResponse::error(
+                            id,
+                            -32000,
+                            &format!(
+                                "Primary MCP write failed or outcome uncertain (not re-executed locally): {err}"
+                            ),
+                        ))
+                        .ok();
+                    }
                     tracing::warn!(
                         primary = %primary_url,
                         error = %err,

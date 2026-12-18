@@ -52,21 +52,16 @@ PyPI trusted publisher:
 
 npm trusted publisher:
 
-각 npm 패키지를 GitHub owner/repo `taeyun16/aidememo`, workflow
+`aidememo-napi` 패키지를 GitHub owner/repo `taeyun16/aidememo`, workflow
 `aidememo-napi-publish.yml`, environment `npm-publish`로 등록합니다.
 
 1. `aidememo-napi`
-2. `aidememo-napi-darwin-arm64`
-3. `aidememo-napi-darwin-x64`
-4. `aidememo-napi-linux-arm64-gnu`
-5. `aidememo-napi-linux-x64-gnu`
-6. `aidememo-napi-win32-x64-msvc`
 
-패키지마다 첫 OIDC 배포 전에(또는 pending trusted-publisher 설정이 만료된
+패키지의 첫 OIDC 배포 전에(또는 pending trusted-publisher 설정이 만료된
 경우) npmjs.com에서 다음을 수행합니다.
 
 1. 소유자/유지관리자로 로그인한 뒤
-   `https://www.npmjs.com/package/<name>/access`(또는 패키지
+   `https://www.npmjs.com/package/aidememo-napi/access`(또는 패키지
    **Settings → Trusted Publisher**)를 엽니다.
 2. **Trusted Publisher**에서 **GitHub Actions**를 선택합니다.
 3. **Organization or user** = `taeyun16`, **Repository** = `aidememo`,
@@ -81,9 +76,11 @@ npm trusted publisher:
    two-factor authentication and disallow tokens**로 바꿔 Trusted Publishing
    (및 대화형 2FA)만 배포할 수 있게 합니다.
 
-Workflow는 GitHub-hosted native runner에서 platform 패키지 5개를 빌드하고 모든
-platform job 성공 후 root wrapper를 배포합니다. 인증에는 OIDC만 사용합니다
-(`id-token: write`, npm CLI ≥ 11.5.1, Node 24,
+`.github/workflows/aidememo-napi-publish.yml`은 read-only GitHub-hosted
+native runner에서 5개 플랫폼 바이너리(`darwin-arm64`, `darwin-x64`,
+`linux-arm64-gnu`, `linux-x64-gnu`, `win32-x64-msvc`)를 빌드한 뒤 단일
+`aidememo-napi` OIDC publish job에서 한 번에 묶어 배포합니다. 인증에는
+OIDC만 사용합니다(`id-token: write`, npm CLI ≥ 11.5.1, Node 24,
 `package-manager-cache: false`). `NPM_TOKEN`을 추가하거나 token bootstrap
 경로를 다시 도입하지 않습니다. 공개 repository 릴리스에는 trusted publishing
 기반 npm provenance도 생성됩니다. `npm publish`의 권한처럼 보이는
@@ -217,8 +214,9 @@ python3 scripts/cut-release.py minor   # 또는 patch | major | X.Y.Z
    `.github/workflows/hermes-aidememo-publish.yml`,
    `.github/workflows/aidememo-napi-publish.yml`)를 정확한 버전과 live-publish
    input으로 dispatch합니다. 각 publisher는 이미 레지스트리에 있는 버전을
-   건너뜁니다. `hermes-aidememo`는 `aidememo-agent-sdk`가 PyPI에 보일 때까지
-   polling하므로 병렬 dispatch에서도 의존 순서를 유지합니다.
+   건너뜁니다. `aidememo-python`은 `manylinux_2_34` Linux 휠을 빌드합니다.
+   `hermes-aidememo`는 `aidememo-agent-sdk`가 PyPI에 보일 때까지 polling하므로
+   병렬 dispatch에서도 의존 순서를 유지합니다.
 4. 이미 `v<version>` 태그가 존재하는 일반 PR 병합에서는 아무 작업 없이 즉시
    종료합니다.
 
@@ -317,14 +315,11 @@ python -m pip install -e plugins/hermes
 
 ## 6. Node 패키지
 
-Root wrapper보다 platform 패키지를 먼저 배포합니다.
-
-1. `aidememo-napi-*` platform 패키지
-2. `aidememo-napi`
-
-수동 workflow에 정확한 버전과 `dry_run=false`를 입력합니다. npm trusted
-publisher 등록 6개를 통해 인증하며, 일부 배포 후 재실행해도 npm에 이미 보이는
-package version은 건너뜁니다.
+`aidememo-napi`는 5개 플랫폼의 사전 빌드된 `.node` 바이너리(`darwin-arm64`,
+`darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`, `win32-x64-msvc`)를 모두
+포함한 단일 npm 패키지로 배포됩니다. 수동 workflow에 정확한 버전과
+`dry_run=false`를 입력하면 `aidememo-napi` trusted publisher 등록을 통해
+인증하며, npm에 이미 보이는 버전은 건너뜁니다.
 
 정확한 버전 input으로 각 trusted-publisher workflow를 사용합니다. 기본
 workflow mode는 dry-run입니다.
