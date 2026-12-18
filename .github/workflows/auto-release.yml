@@ -88,3 +88,54 @@ jobs:
     uses: ./.github/workflows/cli-release-assets.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
+
+  # GITHUB_TOKEN-created tags/releases do not re-trigger sibling workflows
+  # (push/release events are suppressed). crates.io Trusted Publishing also
+  # rejects workflow_run (and workflow_call inherits the caller's event_name),
+  # so OIDC publishers must run as standalone workflow_dispatch jobs. Dispatch
+  # them explicitly after the release cut; each publisher is idempotent.
+  dispatch-publishers:
+    name: Dispatch OIDC registry publishers
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch trusted-publisher workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh workflow run crates-publish.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f "version=${VERSION}" \
+            -f publish=true
+          gh workflow run aidememo-python-publish.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f "version=${VERSION}" \
+            -f dry_run=false
+          gh workflow run aidememo-agent-sdk-publish.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f "version=${VERSION}" \
+            -f dry_run=false
+          gh workflow run hermes-aidememo-publish.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f "version=${VERSION}" \
+            -f dry_run=false
+          gh workflow run aidememo-napi-publish.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f "version=${VERSION}" \
+            -f dry_run=false
+          {
+            echo "Dispatched OIDC publishers for ${TAG}:"
+            echo "- crates-publish.yml"
+            echo "- aidememo-python-publish.yml"
+            echo "- aidememo-agent-sdk-publish.yml"
+            echo "- hermes-aidememo-publish.yml"
+            echo "- aidememo-napi-publish.yml"
+          } >> "$GITHUB_STEP_SUMMARY"

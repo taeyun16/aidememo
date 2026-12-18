@@ -1,10 +1,8 @@
 name: aidememo-agent-sdk publish
 
+# Standalone workflow_dispatch so Trusted Publishing OIDC event_name stays on
+# an accepted trigger. auto-release.yml dispatches this after cutting a tag.
 on:
-  workflow_run:
-    workflows: ["auto tag and release"]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -32,7 +30,6 @@ jobs:
     name: resolve release target
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
@@ -51,7 +48,6 @@ jobs:
       - id: resolve
         name: check release state and PyPI version
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
@@ -66,41 +62,32 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            VERSION="$INPUT_VERSION"
-            TAG="v${VERSION}"
-            CHECKOUT_REF="main"
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              CHECKOUT_REF="$TAG"
-            fi
-            SHOULD_PUBLISH="false"
-            if [[ "$INPUT_DRY_RUN" != "true" ]]; then
-              SHOULD_PUBLISH="true"
-            fi
-            write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$SHOULD_PUBLISH"
-            exit 0
-          fi
-
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          VERSION="$INPUT_VERSION"
           TAG="v${VERSION}"
-
-          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
-            || ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release ${TAG} missing; skipping aidememo-agent-sdk publish."
-            write_outputs "$VERSION" "$TAG" "false" "false"
-            exit 0
+          CHECKOUT_REF="main"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            CHECKOUT_REF="$TAG"
           fi
-
-          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            "https://pypi.org/pypi/aidememo-agent-sdk/${VERSION}/json")"
-          if [[ "$status" == "200" ]]; then
-            echo "aidememo-agent-sdk ${VERSION} is already on PyPI; skipping."
-            write_outputs "$VERSION" "$TAG" "false" "false"
-            exit 0
+          SHOULD_PUBLISH="false"
+          if [[ "$INPUT_DRY_RUN" != "true" ]]; then
+            SHOULD_PUBLISH="true"
+            if [[ "$CHECKOUT_REF" != "$TAG" ]]; then
+              echo "Tag ${TAG} missing; refusing live PyPI publish." >&2
+              exit 1
+            fi
+            if ! gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "GitHub Release ${TAG} missing; refusing live PyPI publish." >&2
+              exit 1
+            fi
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              "https://pypi.org/pypi/aidememo-agent-sdk/${VERSION}/json")"
+            if [[ "$status" == "200" ]]; then
+              echo "aidememo-agent-sdk ${VERSION} is already on PyPI; skipping."
+              write_outputs "$VERSION" "$TAG" "false" "false"
+              exit 0
+            fi
           fi
-
-          echo "aidememo-agent-sdk ${VERSION} needs PyPI publish (HTTP ${status})."
-          write_outputs "$VERSION" "$TAG" "true" "true"
+          write_outputs "$VERSION" "$CHECKOUT_REF" "true" "$SHOULD_PUBLISH"
 
   build:
     name: build distributions
