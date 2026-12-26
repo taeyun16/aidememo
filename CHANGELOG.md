@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Register a workspace with `aidememo project create --workspace DIR` to share a memory source across Rex tabs, CLI commands and stdio MCP for the same store.
+
+### Fixed
+
+- Recent memory now sorts by observation time before pagination. Rex startup includes a pinned fact, and workspace searches omit superseded facts by default.
+
 ## [0.2.2] - 2026-12-11
 
 ### Changed

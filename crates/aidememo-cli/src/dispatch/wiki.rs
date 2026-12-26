@@ -118,13 +118,14 @@ fn entity_show(
     json: bool,
 ) -> Result<String, AideMemoError> {
     let source_id = resolve_cli_source_id(source_id.as_deref(), false, path, &config);
+    let current_only = crate::cmd::project::current_only(&config, source_id.as_deref());
     with_wiki(path, config, |wiki| {
         let entity = wiki.entity_get_scoped(&name, source_id.as_deref())?;
-        let facts = wiki.fact_list(FactListOpts {
+        let facts = wiki.recent_facts(FactListOpts {
             entity_id: Some(entity.id),
             source_id,
             limit: Some(recent.unwrap_or(5)),
-            current_only: false,
+            current_only,
             ..Default::default()
         })?;
         output::format_entity_show(&entity, &facts, fmt(json))
@@ -267,6 +268,7 @@ pub(super) fn handle_lint(
 }
 
 struct SearchCtx {
+    current_only: bool,
     since_ms: Option<u64>,
     until_ms: Option<u64>,
     as_of_ms: Option<u64>,
@@ -289,7 +291,7 @@ impl SearchCtx {
             since: self.since_ms,
             until: self.until_ms,
             session_id,
-            current_only: false,
+            current_only: self.current_only,
             as_of: self.as_of_ms,
             bm25_only: sub.bm25_only || !(sub.hybrid || auto_hybrid) || self.semantic_weight == 0.0,
             include_archive: sub.include_archive,
@@ -306,6 +308,8 @@ pub(super) fn handle_search(
 ) -> Result<String, AideMemoError> {
     sub.source_id = resolve_cli_source_id(sub.source_id.as_deref(), false, path, &config);
     let ctx = SearchCtx {
+        current_only: sub.as_of.is_none()
+            && crate::cmd::project::current_only(&config, sub.source_id.as_deref()),
         since_ms: resolve_since(sub.since.as_deref(), sub.last.as_deref())?,
         until_ms: resolve_until(sub.until.as_deref())?,
         as_of_ms: sub
@@ -322,11 +326,10 @@ pub(super) fn handle_search(
     if sub.all_projects {
         return run_search_all_projects(config, &sub, &ctx, json);
     }
+    let search_args = build_search_daemon_args(&sub, &ctx)?;
     if let Some(ref via) = sub.via {
-        let arguments = build_search_daemon_args(&sub, ctx.default_limit, ctx.config_auto_hybrid)?;
-        return call_daemon_tool(via, "aidememo_search", arguments);
+        return call_daemon_tool(via, "aidememo_search", search_args);
     }
-    let search_args = build_search_daemon_args(&sub, ctx.default_limit, ctx.config_auto_hybrid)?;
     if let Some(res) = try_daemon_tool(path, &config, "aidememo_search", search_args) {
         return res;
     }
@@ -358,15 +361,16 @@ pub(super) fn handle_search(
 
 fn build_search_daemon_args(
     sub: &SearchSub,
-    default_limit: usize,
-    config_auto_hybrid: bool,
+    ctx: &SearchCtx,
 ) -> Result<serde_json::Value, AideMemoError> {
+    let config_auto_hybrid = ctx.config_auto_hybrid;
+    let default_limit = ctx.default_limit;
     let mut arguments = serde_json::json!({
         "query": sub.query,
         "limit": sub.limit.unwrap_or(default_limit),
         "bm25_only": sub.bm25_only || !(sub.hybrid || sub.auto || config_auto_hybrid),
         "auto_hybrid": !sub.bm25_only && (sub.auto || config_auto_hybrid) && !sub.hybrid,
-        "current_only": false,
+        "current_only": ctx.current_only,
         "include_archive": sub.include_archive,
     });
     set_opt_strs(
@@ -483,6 +487,7 @@ pub(super) fn handle_query(
 ) -> Result<String, AideMemoError> {
     let since_ms = resolve_since(None, sub.last.as_deref())?;
     let source_id = resolve_cli_source_id(sub.source_id.as_deref(), false, path, &config);
+    let current_only = crate::cmd::project::current_only(&config, source_id.as_deref());
     let mode = sub
         .mode
         .as_deref()
@@ -508,7 +513,7 @@ pub(super) fn handle_query(
                 depth: sub.depth.unwrap_or(2),
                 recent_limit: sub.recent_limit.unwrap_or(10),
                 since: since_ms,
-                current_only: false,
+                current_only,
                 mode,
                 bm25_only: sub.bm25_only,
                 source_id,

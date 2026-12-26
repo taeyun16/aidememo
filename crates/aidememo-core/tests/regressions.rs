@@ -52,6 +52,40 @@ fn add_fact(
 }
 
 #[test]
+fn recent_facts_order_by_observation_before_limiting_within_source() {
+    let dir = tempdir().unwrap();
+    let wiki = open_wiki(&dir.path().join("recent.sqlite"));
+    for (time, source) in [(10, "app"), (30, "app"), (40, "other"), (20, "app")] {
+        wiki.fact_add(FactInput {
+            content: format!("observed {time}"),
+            observed_at: Some(time),
+            source_id: Some(source.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let opts = FactListOpts {
+        source_id: Some("app".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        wiki.recent_facts(opts.clone()).unwrap()[0].observed_at,
+        Some(30)
+    );
+    assert_eq!(
+        wiki.recent_facts(FactListOpts {
+            offset: 1,
+            ..opts.clone()
+        })
+        .unwrap()[0]
+            .observed_at,
+        Some(20)
+    );
+    assert_eq!(wiki.fact_list(opts).unwrap()[0].observed_at, Some(10));
+}
+
+#[test]
 fn source_scoped_sha256_dedup_merges_entities_within_same_source() {
     let dir = tempdir().expect("tempdir");
     let wiki = open_wiki(&dir.path().join("dedup.sqlite"));

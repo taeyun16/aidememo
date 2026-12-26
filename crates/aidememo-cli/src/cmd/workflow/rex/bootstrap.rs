@@ -244,11 +244,17 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
     let Ok(mut facts) = wiki.fact_list(FactListOpts {
         source_id: Some(source),
         current_only: true,
-        limit: Some(25),
         ..Default::default()
     }) else {
         return Vec::new();
     };
+    // fact_list returns oldest first. Rank the scoped set before truncating.
+    let pinned = facts
+        .iter()
+        .filter(|f| f.pinned)
+        .max_by_key(|f| f.last_accessed_at)
+        .cloned();
+    facts.retain(|f| !f.pinned);
     facts.sort_by_key(|f| {
         let high_signal = matches!(
             f.fact_type,
@@ -261,8 +267,9 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
         );
         std::cmp::Reverse((high_signal, f.observed_at.unwrap_or(f.created_at)))
     });
-    facts
+    pinned
         .into_iter()
+        .chain(facts)
         .take(3)
         .map(|f| RecentFactSummary {
             id: f.id.to_string(),

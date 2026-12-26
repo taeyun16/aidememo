@@ -210,10 +210,11 @@ pub(super) fn tool_recent(args: &Value, wiki: &AideMemo) -> Result<ToolCallResul
 
     let since = Some(now_epoch_ms().saturating_sub(window_ms));
     let facts = wiki
-        .fact_list(aidememo_core::FactListOpts {
+        .recent_facts(aidememo_core::FactListOpts {
             source_id: mcp_source_id(args),
             limit: Some(limit),
             since,
+            current_only: arg_bool(args, "current_only", true),
             ..Default::default()
         })
         .map_err(|e| e.to_string())?;

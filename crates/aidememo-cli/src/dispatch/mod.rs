@@ -125,9 +125,20 @@ fn dispatch_knowledge(
         Command::Search(sub) => wiki::handle_search(store_path, config, sub, json),
         Command::Query(sub) => wiki::handle_query(store_path, config, sub, json),
         Command::Lint(sub) => wiki::handle_lint(store_path, config, sub, json),
-        Command::Recent(sub) => cmd::recent::run_recent(store_path, config, sub, json),
+        Command::Recent(sub) => {
+            let source = runtime::resolve_cli_source_id(None, false, store_path, &config);
+            cmd::recent::run_recent(store_path, config, sub, json, source)
+        }
         Command::Edit(sub) => cmd::edit::run_edit(store_path, config, sub, json),
-        Command::Graph(sub) => cmd::graph::run_graph(store_path, config, sub),
+        Command::Graph(mut sub) => {
+            sub.source_id = runtime::resolve_cli_source_id(
+                sub.source_id.as_deref(),
+                false,
+                store_path,
+                &config,
+            );
+            cmd::graph::run_graph(store_path, config, sub)
+        }
         Command::Overview(sub) => wiki::handle_overview(store_path, config, sub, json),
         Command::Extract(sub) => wiki::handle_extract(store_path, config, sub, json),
         Command::AutoRelate(sub) => wiki::handle_auto_relate(store_path, config, sub),

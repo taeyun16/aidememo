@@ -949,6 +949,18 @@ impl AideMemo {
         self.store.read().fact_list(opts)
     }
 
+    /// Apply the time ordering before pagination. Ordinary fact_list keeps its
+    /// stable id order for exports, sync and clients using offsets.
+    pub fn recent_facts(&self, mut opts: FactListOpts) -> Result<Vec<FactRecord>> {
+        let offset = std::mem::take(&mut opts.offset);
+        let limit = opts.limit.take().unwrap_or(usize::MAX);
+        let mut facts = self.fact_list(opts)?;
+        facts.sort_unstable_by_key(|f| {
+            std::cmp::Reverse((f.observed_at.unwrap_or(f.created_at), f.created_at, f.id.0))
+        });
+        Ok(facts.into_iter().skip(offset).take(limit).collect())
+    }
+
     /// Count facts with `superseded_at` set. Used by `aidememo doctor` to
     /// detect a stale HNSW sidecar after `consolidate` (the sidecar
     /// keeps superseded facts indexed unless rebuilt with
@@ -1400,7 +1412,7 @@ impl AideMemo {
                 },
                 source_id,
             )?;
-            let recent = self.fact_list(FactListOpts {
+            let recent = self.recent_facts(FactListOpts {
                 entity_id: Some(e.id),
                 limit: Some(recent_limit),
                 since: recent_since,
