@@ -200,6 +200,19 @@ pub fn resolve_rex_session_fallback(expected_store: &Path) -> Option<RexSessionB
 }
 
 pub fn resolve_rex_scope(store_path: &Path, config: &Config) -> ResolvedRexScope {
+    let mut scope = tab_scope(store_path, config);
+    // A bound session retains its original source and explicit links.
+    if scope.session_id.is_none()
+        && scope.linked_sources.is_empty()
+        && let Some(source) = crate::cmd::project::workspace_source(config, store_path)
+    {
+        scope.write_source_id = Some(source.clone());
+        scope.read_source_id = Some(source);
+    }
+    scope
+}
+
+fn tab_scope(store_path: &Path, config: &Config) -> ResolvedRexScope {
     if is_rex_disabled() {
         return ResolvedRexScope::default();
     }

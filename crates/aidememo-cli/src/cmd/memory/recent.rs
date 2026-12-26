@@ -38,6 +38,7 @@ pub fn run_recent(
     config: Config,
     sub: RecentSub,
     global_json: bool,
+    source_id: Option<String>,
 ) -> Result<String, AideMemoError> {
     // Default to last 7 days if user didn't specify.
     let last = sub.last.unwrap_or_else(|| "7d".to_string());
@@ -47,12 +48,19 @@ pub fn run_recent(
     // it verbatim. Local `--type` filter falls through to the
     // in-process path below because the tool doesn't expose it
     // (the tool is the daemon's surface, not a 1:1 of the CLI).
+    let current_only = crate::cmd::project::current_only(&config, source_id.as_deref());
     if sub.fact_type.is_none()
         && let Some(via) =
             crate::cmd::daemon::registered_endpoint(store_path, &config.store.backend)
     {
         tracing::debug!(via = %via, "auto-discovered daemon for recent");
-        return run_recent_via_daemon(&via, sub.limit.unwrap_or(20), &last);
+        return run_recent_via_daemon(
+            &via,
+            sub.limit.unwrap_or(20),
+            &last,
+            source_id.as_deref(),
+            current_only,
+        );
     }
 
     let wiki = AideMemo::open(store_path, config)?;
@@ -62,15 +70,15 @@ pub fn run_recent(
         fact_type: crate::parse_fact_type(sub.fact_type),
         entity_id: None,
         min_confidence: None,
-        source_id: None,
+        source_id,
         limit: Some(sub.limit.unwrap_or(20)),
         offset: 0,
         since,
         until: None,
-        current_only: false,
+        current_only,
         as_of: None,
     };
-    let facts = wiki.fact_list(opts)?;
+    let facts = wiki.recent_facts(opts)?;
 
     let format = if sub.json || global_json {
         output::Format::Json
@@ -84,10 +92,12 @@ fn run_recent_via_daemon(
     base_url: &str,
     limit: usize,
     last: &str,
+    source_id: Option<&str>,
+    current_only: bool,
 ) -> Result<String, AideMemoError> {
     crate::call_daemon_tool(
         base_url,
         "aidememo_recent",
-        serde_json::json!({ "limit": limit, "last": last }),
+        serde_json::json!({ "limit": limit, "last": last, "source_id": source_id, "current_only": current_only }),
     )
 }

@@ -606,6 +606,116 @@ fn mcp_stdio_batch(
 }
 
 #[test]
+fn project_workspace_shares_facts_across_tabs_and_keeps_other_directories_isolated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let cfg = home.join(".aidememo/config.toml");
+    let store = home.join("wiki.sqlite");
+    let root = home.join("app");
+    let nested = root.join("src");
+    let other = home.join("app-two");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let rex = write_executable(
+        &home,
+        "rex",
+        r#"#!/bin/sh
+echo "{\"session_id\":\"s\",\"window_id\":\"w-$REX_BLOCK\",\"block_id\":\"$REX_BLOCK\"}"
+"#,
+    );
+    let run = |block: &str, cwd: &Path, db: &Path, args: &[&str]| {
+        let out = base_cmd(&home, &cfg, db)
+            .current_dir(cwd)
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("REX_BLOCK", block)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(
+        "a",
+        &root,
+        &store,
+        &[
+            "project",
+            "create",
+            "app",
+            "--workspace",
+            ".",
+            "--path",
+            store.to_str().unwrap(),
+        ],
+    );
+    let added = run(
+        "a",
+        &nested,
+        &store,
+        &["--json", "fact", "add", "project-marker"],
+    );
+    let fact: Value = serde_json::from_str(&added).unwrap();
+    run(
+        "b",
+        &root,
+        &store,
+        &["fact", "pin", fact["id"].as_str().unwrap()],
+    );
+    for i in 0..26 {
+        run("b", &root, &store, &["fact", "add", &format!("update {i}")]);
+    }
+    let start = ["--json", "rex", "session-start"];
+    let session: Value = serde_json::from_str(&run("b", &root, &store, &start)).unwrap();
+    assert_eq!(session["scope"]["write_source_id"], "app");
+    assert_eq!(session["recent_facts"][0]["preview"], "project-marker");
+    assert_eq!(session["recent_facts"].as_array().unwrap().len(), 3);
+    assert_eq!(session["recent_facts"][1]["preview"], "update 25");
+    let new: Value = serde_json::from_str(&run(
+        "b",
+        &root,
+        &store,
+        &["--json", "fact", "add", "replacement"],
+    ))
+    .unwrap();
+    run(
+        "a",
+        &nested,
+        &store,
+        &[
+            "fact",
+            "supersede",
+            fact["id"].as_str().unwrap(),
+            new["id"].as_str().unwrap(),
+        ],
+    );
+    for args in [
+        &["fact", "list", "--limit", "50"][..],
+        &["query", "--bm25-only", "marker"],
+        &["search", "--bm25-only", "marker"],
+    ] {
+        assert!(!run("a", &nested, &store, args).contains("project-marker"));
+    }
+    assert!(!run("a", &other, &store, &["recent", "--limit", "50"]).contains("replacement"));
+    assert!(!run("a", &other, &store, &["fact", "list", "--limit", "50"]).contains("replacement"));
+    assert!(
+        !run(
+            "a",
+            &nested,
+            &store,
+            &["fact", "list", "--source-id", "other", "--limit", "50"]
+        )
+        .contains("replacement")
+    );
+    let unrelated: Value =
+        serde_json::from_str(&run("a", &nested, &home.join("other.sqlite"), &start)).unwrap();
+    assert_eq!(unrelated["scope"]["write_source_id"], "rex-tab:w-a");
+}
+
+#[test]
 fn rex_three_tier_tab_isolation_and_cross_tab_link_e2e() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");

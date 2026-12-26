@@ -56,6 +56,9 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ProjectConfig {
     pub path: String,
+    /// Absolute workspace root. Opts this store into project-name source scoping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
 }
 
 /// One local coding-agent installation/account runtime.

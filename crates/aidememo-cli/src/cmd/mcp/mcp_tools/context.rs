@@ -20,7 +20,7 @@ pub(super) fn collect_personalisation(
         aidememo_core::FactType::Error,
     ] {
         let facts = wiki
-            .fact_list(aidememo_core::FactListOpts {
+            .recent_facts(aidememo_core::FactListOpts {
                 fact_type: Some(ftype),
                 source_id: source_id.map(str::to_string),
                 limit: Some(per_type_limit),
@@ -79,7 +79,7 @@ fn collect_topic_context(
             aidememo_core::FactType::Error,
         ] {
             let facts = wiki
-                .fact_list(aidememo_core::FactListOpts {
+                .recent_facts(aidememo_core::FactListOpts {
                     fact_type: Some(ftype),
                     entity_id: Some(eid),
                     source_id: source_id.map(str::to_string),
@@ -127,7 +127,7 @@ pub(super) fn tool_context(args: &Value, wiki: &AideMemo) -> Result<ToolCallResu
 
     let since = Some(now_epoch_ms().saturating_sub(recent_days * 24 * 60 * 60 * 1000));
     let recent: Vec<Value> = wiki
-        .fact_list(aidememo_core::FactListOpts {
+        .recent_facts(aidememo_core::FactListOpts {
             source_id: source_id.map(str::to_string),
             limit: Some(recent_limit),
             since,

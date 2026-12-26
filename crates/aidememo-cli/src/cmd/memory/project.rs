@@ -34,6 +34,9 @@ pub enum ProjectSub {
         /// Path to the AideMemo store file
         #[bpaf(long("path"), argument("PATH"))]
         path: PathBuf,
+        /// Share the project name as a memory source under this directory.
+        #[bpaf(long("workspace"), argument("DIR"))]
+        workspace: Option<PathBuf>,
         #[bpaf(positional("NAME"))]
         name: String,
     },
@@ -49,6 +52,45 @@ pub enum ProjectSub {
         #[bpaf(positional("NAME"))]
         name: String,
     },
+}
+
+fn valid_source(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.contains(['|', '*'])
+        && !name.eq_ignore_ascii_case("global")
+}
+
+/// Only local user config can opt in. A checkout cannot redirect its own writes.
+pub(crate) fn workspace_source(config: &Config, store: &std::path::Path) -> Option<String> {
+    if config.projects.is_empty() {
+        return None;
+    }
+    let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let store = crate::rex_tty::normalize_store_path(store);
+    config
+        .projects
+        .iter()
+        .filter_map(|(name, project)| {
+            let root = project.workspace.as_ref()?;
+            if !root.is_absolute()
+                || !valid_source(name)
+                || !cwd.starts_with(root)
+                || crate::rex_tty::normalize_store_path(&config.project_path(name)?) != store
+            {
+                return None;
+            }
+            Some((root.components().count(), name))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, name)| name.clone())
+}
+
+/// Match MCP current-only reads for opt-in project sources.
+pub(crate) fn current_only(config: &Config, source: Option<&str>) -> bool {
+    source
+        .and_then(|name| config.projects.get(name))
+        .is_some_and(|p| p.workspace.is_some())
 }
 
 pub fn project_command() -> impl Parser<Command> {
@@ -98,25 +140,52 @@ pub fn run_project(mut config: Config, sub: ProjectSub) -> Result<String, AideMe
                 AideMemoError::InvalidInput(format!("project '{target}' not registered"))
             })?;
             Ok(format!(
-                "Project: {target}\n  path: {}\n  resolved: {}",
+                "Project: {target}\n  path: {}\n  resolved: {}{}",
                 p.path,
-                config.project_path(&target).unwrap_or_default().display()
+                config.project_path(&target).unwrap_or_default().display(),
+                p.workspace
+                    .as_ref()
+                    .map(|w| format!("\n  workspace: {}", w.display()))
+                    .unwrap_or_default()
             ))
         }
-        ProjectSub::Create { name, path } => {
+        ProjectSub::Create {
+            name,
+            path,
+            workspace,
+        } => {
             if config.projects.contains_key(&name) {
                 return Err(AideMemoError::InvalidInput(format!(
                     "project '{name}' already exists; use `aidememo project remove {name}` first"
                 )));
             }
+            let workspace = workspace
+                .map(|root| {
+                    if !valid_source(&name) || !root.is_dir() {
+                        return Err(AideMemoError::InvalidInput(
+                            "expected a single source name and an existing workspace directory"
+                                .into(),
+                        ));
+                    }
+                    root.canonicalize()
+                        .map_err(|e| AideMemoError::InvalidInput(e.to_string()))
+                })
+                .transpose()?;
+            let scoped = workspace.is_some();
+            let path = if scoped {
+                crate::rex_tty::normalize_store_path(&path)
+            } else {
+                path
+            };
             config.projects.insert(
                 name.clone(),
                 ProjectConfig {
                     path: path.display().to_string(),
+                    workspace,
                 },
             );
-            // First project becomes the default automatically.
-            if config.default_project.is_none() {
+            // A workspace registration must not change the store in unrelated directories.
+            if !scoped && config.default_project.is_none() {
                 config.default_project = Some(name.clone());
             }
             config.save()?;

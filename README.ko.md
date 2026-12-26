@@ -89,6 +89,20 @@ aidememo rex sync
 커맨드 팔레트, git worktree 격리, CAS claim 토큰, 멀티 호스트 클러스터 구성은
 [Rex 통합 가이드](docs/REX.md) 및 [추적 작업 핸드오프](docs/HANDOFF.md)를 참고하세요.
 
+### 같은 프로젝트의 탭에서 기억 공유하기
+
+```bash
+aidememo project create my-app --path "$HOME/.aidememo/store.sqlite" --workspace "$PWD"
+```
+
+CLI와 stdio MCP에서 출처를 지원하는 작업은 현재 경로를 포함하는 가장 깊은 작업 디렉터리와
+저장소가 모두 일치하면 프로젝트 이름(`my-app`)을 출처로 씁니다. MCP는 프로젝트 안에서
+시작하거나 `source_id`를 명시하세요. 명시한 출처, 환경 변수, 연결한 Rex 세션이 우선합니다.
+기본 저장소는 바뀌지 않습니다. 고정한 기록이 있으면 Rex 시작 훅에 한 건과 최근 기록 최대 두 건을 표시합니다.
+등록한 작업 디렉터리의 출처로 검색·질의·목록을 조회할 때는 현재 기록이 기본입니다.
+교체된 기록도 보려면 MCP에서 `current_only: false`를 지정하세요.
+`aidememo project remove my-app`으로 기록을 유지한 채 연결을 해제할 수 있습니다.
+
 ## 설치
 
 SQLite가 기본 로컬 백엔드이며, 기본 바이너리는 번들 **SQLite 3.51 WAL**(FTS5 +

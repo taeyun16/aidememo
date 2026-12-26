@@ -91,6 +91,22 @@ See [Rex Integration Guide](docs/REX.md) and
 [Tracked Workflow Handoff](docs/HANDOFF.md) for palette actions, git worktree
 isolation, CAS claim tokens, and multi-host cluster setup.
 
+### Share memory across tabs in one workspace
+
+```bash
+aidememo project create my-app --path "$HOME/.aidememo/store.sqlite" --workspace "$PWD"
+```
+
+For source-aware CLI commands and stdio MCP, the deepest registered workspace
+containing the process directory supplies the source name (`my-app`) when the
+store also matches. Start MCP in the workspace or pass `source_id` explicitly.
+Explicit sources, environment overrides and bound Rex sessions take precedence.
+Registration leaves the default store unchanged. The Rex startup hook shows
+one current pin and up to two recent updates when a pin exists.
+For registered workspace sources, search, query and fact list default to current facts.
+Use MCP `current_only: false` to review superseded entries.
+Use `aidememo project remove my-app` to remove the mapping and keep the data.
+
 ## Install
 
 The default binary ships with bundled **SQLite 3.51 WAL** (FTS5 + JSONB) and
