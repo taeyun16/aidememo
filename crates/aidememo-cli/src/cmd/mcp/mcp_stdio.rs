@@ -13,6 +13,7 @@
 //!   reserved for protocol traffic).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use bpaf::*;
 use serde_json::{Map, Value};
@@ -291,11 +292,25 @@ fn handle_jsonrpc_line(
     dispatch(req, wiki).and_then(|resp| serde_json::to_value(resp).ok())
 }
 
+fn model_idle_timeout(provider: &str, seconds: Option<&str>) -> Option<Duration> {
+    if !matches!(provider.trim(), "" | "model2vec") {
+        return None;
+    }
+    let seconds = seconds.and_then(|s| s.trim().parse().ok()).unwrap_or(300);
+    (seconds != 0).then(|| Duration::from_secs(seconds))
+}
+
 pub fn run_mcp(
     store_path: PathBuf,
     config: Config,
 ) -> Result<String, aidememo_core::AideMemoError> {
-    let wiki = AideMemo::open(store_path.as_ref(), config.clone())?;
+    let mut wiki = AideMemo::open(store_path.as_ref(), config.clone())?;
+    let idle = model_idle_timeout(
+        &config.model.provider,
+        std::env::var("AIDEMEMO_MCP_MODEL_IDLE_SECS")
+            .ok()
+            .as_deref(),
+    );
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         aidememo_core::AideMemoError::Internal(format!("failed to create runtime: {}", e))
@@ -308,11 +323,21 @@ pub fn run_mcp(
         let mut reader = BufReader::new(stdin).lines();
         let mut stdout = tokio::io::stdout();
 
-        while let Some(line) = reader
-            .next_line()
-            .await
-            .map_err(|e| aidememo_core::AideMemoError::Internal(format!("stdin read: {}", e)))?
-        {
+        loop {
+            // Lines::next_line is cancellation safe, including partial JSON frames.
+            // Only model use renews the deadline, so client pings cannot pin it.
+            let next = match idle.and_then(|ttl| wiki.release_idle_embeddings(ttl)) {
+                Some(wait) => match tokio::time::timeout(wait, reader.next_line()).await {
+                    Ok(next) => next,
+                    Err(_) => continue,
+                },
+                None => reader.next_line().await,
+            };
+            let Some(line) = next
+                .map_err(|e| aidememo_core::AideMemoError::Internal(format!("stdin read: {e}")))?
+            else {
+                break;
+            };
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -341,4 +366,22 @@ pub fn run_mcp(
     })?;
 
     Ok(String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_timeout_only_applies_to_local_model2vec() {
+        let default = Some(Duration::from_secs(300));
+        assert_eq!(model_idle_timeout("model2vec", None), default);
+        assert_eq!(model_idle_timeout("", Some("invalid")), default);
+        assert_eq!(model_idle_timeout("model2vec", Some("0")), None);
+        assert_eq!(model_idle_timeout("tei", Some("10")), None);
+        assert_eq!(
+            model_idle_timeout(" model2vec ", Some(" 10 ")),
+            Some(Duration::from_secs(10))
+        );
+    }
 }

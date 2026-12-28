@@ -285,6 +285,14 @@ a sidecar present, promoted weak/CJK queries still pay the embedding-model cold
 load. The auto-hybrid path falls back to BM25 if semantic promotion fails. For
 repeated agent calls, run through the daemon so the model is warm.
 
+Each stdio client starts its own `aidememo mcp` process. After five minutes
+without a Model2Vec request, that process unloads the model between requests.
+Pings and BM25-only searches do not extend the deadline. The next semantic
+request pays the model load cost again. The SQLite connection, cached vectors
+and HNSW index stay available. Set `AIDEMEMO_MCP_MODEL_IDLE_SECS` in the MCP
+server environment to change the interval in seconds, or use `0` to keep the
+model loaded. This setting applies only to stdio Model2Vec clients.
+
 For daemon-backed stores, `search.auto_hybrid=true` prewarms the semantic
 provider and configured HNSW index in a background task after the listener for
 `aidememo mcp-serve` has bound. Health checks and lexical requests therefore
