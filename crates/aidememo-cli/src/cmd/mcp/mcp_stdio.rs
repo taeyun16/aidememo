@@ -13,6 +13,7 @@
 //!   reserved for protocol traffic).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use bpaf::*;
 use serde_json::{Map, Value};
@@ -23,6 +24,9 @@ use crate::{AideMemo, Config, cmd::Command};
 
 #[derive(Debug, Clone, Bpaf)]
 pub struct McpStdioSub {
+    /// Manage this store's Unix socket server (enable, disable, status, start, stop, restart)
+    #[bpaf(long("shared"), argument("ACTION"))]
+    pub shared: Option<String>,
     /// Path to wiki root (uses store path if omitted)
     #[bpaf(positional("WIKI_ROOT"))]
     pub wiki_root: Option<PathBuf>,
@@ -143,9 +147,10 @@ fn inject_rex_tool_defaults(req_val: &mut Value, store_path: &Path, config: &Con
     );
     let actor_field = match tool_name.as_str() {
         "aidememo_handoff" => Some("from_actor"),
-        "aidememo_handoff_inbox" | "aidememo_fact_add" | "aidememo_fact_add_many" => {
-            Some("actor_id")
-        }
+        "aidememo_handoff_inbox"
+        | "aidememo_fact_add"
+        | "aidememo_fact_add_many"
+        | "aidememo_workflow_start" => Some("actor_id"),
         _ => None,
     };
     if let Some(field) = actor_field
@@ -194,7 +199,8 @@ fn handle_jsonrpc_line(
     line: &str,
     store_path: &Path,
     config: &Config,
-    wiki: &AideMemo,
+    wiki: &mut Option<AideMemo>,
+    #[cfg(unix)] endpoint: Option<&super::shared::Endpoint>,
 ) -> Option<Value> {
     let mut req_val: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -277,6 +283,40 @@ fn handle_jsonrpc_line(
         }
     }
 
+    // The proxy owns Rex context, the caller's working directory and API credentials.
+    #[cfg(unix)]
+    if let Some(endpoint) = endpoint
+        && !matches!(
+            req_val.pointer("/params/name").and_then(Value::as_str),
+            Some("aidememo_handoff" | "aidememo_handoff_inbox" | "aidememo_extract")
+        )
+    {
+        match endpoint.forward(&req_val) {
+            Ok(Some(response)) => return Some(response),
+            Ok(None) => {} // sharing disabled
+            Err(e) => {
+                return serde_json::to_value(JsonRpcResponse::error(
+                    req_val["id"].clone(),
+                    -32000,
+                    &format!("Shared MCP: {e:#}"),
+                ))
+                .ok();
+            }
+        }
+    }
+    if wiki.is_none() {
+        match AideMemo::open(store_path, config.clone()) {
+            Ok(local) => *wiki = Some(local),
+            Err(e) => {
+                return serde_json::to_value(JsonRpcResponse::error(
+                    req_val["id"].clone(),
+                    -32000,
+                    &e.to_string(),
+                ))
+                .ok();
+            }
+        }
+    }
     let req: JsonRpcRequest = match serde_json::from_value(req_val) {
         Ok(r) => r,
         Err(e) => {
@@ -288,18 +328,46 @@ fn handle_jsonrpc_line(
             .ok();
         }
     };
-    dispatch(req, wiki).and_then(|resp| serde_json::to_value(resp).ok())
+    dispatch(req, wiki.as_ref()?).and_then(|resp| serde_json::to_value(resp).ok())
+}
+
+pub(super) fn model_idle_timeout(provider: &str, seconds: Option<&str>) -> Option<Duration> {
+    if !matches!(provider.trim(), "" | "model2vec") {
+        return None;
+    }
+    let seconds = seconds.and_then(|s| s.trim().parse().ok()).unwrap_or(60);
+    (seconds != 0).then(|| Duration::from_secs(seconds))
 }
 
 pub fn run_mcp(
     store_path: PathBuf,
     config: Config,
 ) -> Result<String, aidememo_core::AideMemoError> {
-    let wiki = AideMemo::open(store_path.as_ref(), config.clone())?;
+    #[cfg(unix)]
+    let endpoint = super::shared::Endpoint::new(&store_path);
+    #[cfg(unix)]
+    let shared = endpoint.as_ref().is_some_and(|ep| ep.enabled());
+    #[cfg(not(unix))]
+    let shared = false;
+    let mut wiki = if shared {
+        None
+    } else {
+        Some(AideMemo::open(&store_path, config.clone())?)
+    };
+    let idle = model_idle_timeout(
+        &config.model.provider,
+        std::env::var("AIDEMEMO_MCP_MODEL_IDLE_SECS")
+            .ok()
+            .as_deref(),
+    );
 
-    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
-        aidememo_core::AideMemoError::Internal(format!("failed to create runtime: {}", e))
-    })?;
+    // Requests are dispatched serially. Avoid a worker per CPU in every pane.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            aidememo_core::AideMemoError::Internal(format!("failed to create runtime: {}", e))
+        })?;
 
     runtime.block_on(async move {
         tracing::info!(store = %store_path.display(), "aidememo mcp: stdio transport ready");
@@ -308,17 +376,34 @@ pub fn run_mcp(
         let mut reader = BufReader::new(stdin).lines();
         let mut stdout = tokio::io::stdout();
 
-        while let Some(line) = reader
-            .next_line()
-            .await
-            .map_err(|e| aidememo_core::AideMemoError::Internal(format!("stdin read: {}", e)))?
-        {
+        loop {
+            // Lines::next_line is cancellation safe, including partial JSON frames.
+            // Only model use renews the deadline, so client pings cannot pin it.
+            let next = match idle.and_then(|ttl| wiki.as_mut()?.release_idle_embeddings(ttl)) {
+                Some(wait) => match tokio::time::timeout(wait, reader.next_line()).await {
+                    Ok(next) => next,
+                    Err(_) => continue,
+                },
+                None => reader.next_line().await,
+            };
+            let Some(line) = next
+                .map_err(|e| aidememo_core::AideMemoError::Internal(format!("stdin read: {e}")))?
+            else {
+                break;
+            };
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
 
-            let response = handle_jsonrpc_line(line, &store_path, &config, &wiki);
+            let response = handle_jsonrpc_line(
+                line,
+                &store_path,
+                &config,
+                &mut wiki,
+                #[cfg(unix)]
+                endpoint.as_ref(),
+            );
 
             if let Some(resp) = response {
                 let payload = serde_json::to_string(&resp).map_err(|e| {
@@ -341,4 +426,22 @@ pub fn run_mcp(
     })?;
 
     Ok(String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_timeout_only_applies_to_local_model2vec() {
+        let default = Some(Duration::from_secs(60));
+        assert_eq!(model_idle_timeout("model2vec", None), default);
+        assert_eq!(model_idle_timeout("", Some("invalid")), default);
+        assert_eq!(model_idle_timeout("model2vec", Some("0")), None);
+        assert_eq!(model_idle_timeout("tei", Some("10")), None);
+        assert_eq!(
+            model_idle_timeout(" model2vec ", Some(" 10 ")),
+            Some(Duration::from_secs(10))
+        );
+    }
 }

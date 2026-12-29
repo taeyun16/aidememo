@@ -191,6 +191,37 @@ fact로 유지됩니다. Relation은 별도의 소유 source namespace를 가지
 vendor 계정 인증이 아닙니다. 할당 장부는 기존 세션 포인터와 확인 상태만
 저장하며 queue topic, retry, lease, exactly-once delivery를 제공하지 않습니다.
 
+## Unix에서 로컬 MCP 모델 공유하기
+
+SQLite 저장소마다 공유 모드를 한 번 켜면 됩니다. 에이전트의 기존
+`aidememo --store PATH mcp` 명령은 그대로 둡니다. 이전 버전으로 실행 중인
+클라이언트는 MCP에 다시 연결해야 새 실행 파일을 사용합니다.
+
+```bash
+aidememo --store ~/.aidememo/store.sqlite mcp --shared enable
+aidememo --store ~/.aidememo/store.sqlite mcp --shared status
+aidememo --store ~/.aidememo/store.sqlite mcp --shared restart
+```
+
+각 stdio 클라이언트는 요청을 전달하기 전에 Rex 탭, 세션, 출처와 작성자의 기본값을 결정합니다.
+원격 기본 서버로 보내는 규칙이 우선합니다. 로컬 작업 인계, 수신함 처리와 정보 추출은
+작업 디렉터리와 인증 정보가 필요하므로 클라이언트에서 실행합니다. 공유 서버는 홈 디렉터리의 설정을
+읽고 제한된 환경 변수만 상속합니다. 모델에 클라이언트별 인증 정보가 필요하면 독립 모드를 사용하세요.
+
+`~/.aidememo/run` 디렉터리(0700)에는 저장소의 실제 경로별로 소켓(0600), 잠금 파일,
+공유 모드 표시 파일이 생깁니다. 같은 운영체제 계정에서만 접근할 수 있고, 계정 안에서는 출처에
+따라 결과를 필터링합니다. TCP 포트는 열지 않습니다. 연결당 요청 한 건은 최대 8MiB,
+응답 한 건은 최대 32MiB입니다. 응답이 끊겨도 프록시는 요청을 다시 보내지 않습니다.
+쓰기 요청을 다시 시도하기 전에 저장 여부를 확인하세요.
+
+Model2Vec을 60초 동안 사용하지 않으면 서버가 이미 접수한 요청을 처리하고 종료해 메모리를 반환합니다.
+다음 요청이 들어오면 서버 하나가 자동으로 시작됩니다. 실행 환경에서
+`AIDEMEMO_MCP_MODEL_IDLE_SECS`로 대기 시간을 초 단위로 지정하세요. 0이면 모델을 유지합니다.
+서버가 실행 중이면 상태 조회 결과에 PID와 시작 이후 요청 수가 표시됩니다.
+업데이트 후에는 `--shared restart`를 사용하세요. `--shared stop`은 자동 시작 설정을 유지하면서
+현재 서버를 종료합니다. `--shared disable`은 독립 stdio 모드로 되돌립니다.
+공유 모드가 켜져 있어도 유휴 상태에서는 PID가 없을 수 있습니다.
+
 ## 로컬 저장소 쓰기 경합 방지
 
 SQLite는 기본 백엔드입니다. WAL mode를 사용하고 `BEGIN IMMEDIATE`로 쓰기를
@@ -278,6 +309,14 @@ provider를 cold-load하지 않고 `aidememo vector-rebuild`가 사이드카를 
 쿼리/CJK 쿼리는 embedding model cold load 비용을 지불합니다. Semantic
 승격에 실패하면 BM25로 폴백합니다. 반복 에이전트 호출은 daemon을 통해
 실행해 모델을 웜 상태로 유지합니다.
+
+stdio 클라이언트마다 `aidememo mcp` 프로세스가 하나씩 실행됩니다. 검색 범위에 저장된 사실이 없으면
+Model2Vec을 불러오지 않습니다. 기본 저장소와 보관 저장소는 모델 하나를 공유합니다.
+독립 모드에서 1분 동안 Model2Vec 요청이 없으면 요청 처리 사이에 모델을 해제합니다.
+핑이나 BM25 전용 검색은 대기 시간을 연장하지 않습니다. 다음 의미 검색 때 모델을 다시 불러오며
+SQLite 연결, 벡터 캐시와 HNSW 인덱스는 유지됩니다. MCP 서버 환경에서
+`AIDEMEMO_MCP_MODEL_IDLE_SECS`로 대기 시간을 초 단위로 바꾸거나 `0`으로 설정해
+모델을 계속 유지할 수 있습니다. 공유 모드에서는 같은 시간이 지나면 서버 프로세스가 종료됩니다.
 
 Daemon 저장소에서 `search.auto_hybrid=true`이면 `aidememo mcp-serve`가 listener를
 bind한 뒤 background task에서 semantic provider와 설정된 HNSW index를 사전

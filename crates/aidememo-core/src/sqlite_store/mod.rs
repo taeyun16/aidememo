@@ -878,6 +878,37 @@ impl SqliteStore {
         Ok(existing)
     }
 
+    /// Check source visibility without loading or deserializing the facts.
+    /// Stored source IDs are normalized on write. Blank filters are unscoped.
+    #[cfg(feature = "semantic")]
+    pub(crate) fn has_facts_in_scope(&self, scope: Option<&str>) -> Result<bool> {
+        let conn = self.conn.lock();
+        let read_error = |source| sqlite_read("facts", "<scope>", source);
+        let mut sources = scope
+            .unwrap_or_default()
+            .split(crate::types::LINKED_SOURCE_DELIM)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .peekable();
+        if sources.peek().is_none() {
+            return conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM facts)", [], |row| row.get(0))
+                .map_err(read_error);
+        }
+        let mut stmt = conn
+            .prepare("SELECT EXISTS(SELECT 1 FROM facts WHERE source_id = ?1)")
+            .map_err(read_error)?;
+        for source in sources {
+            if stmt
+                .query_row([source], |row| row.get::<_, bool>(0))
+                .map_err(read_error)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// List facts with filters.
     ///
     /// # Errors
