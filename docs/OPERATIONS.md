@@ -199,8 +199,8 @@ not provide queue topics, retries, leases, or exactly-once delivery.
 
 ## Share a local MCP model on Unix
 
-Enable sharing once for each SQLite store. Keep the usual `aidememo --store
-PATH mcp` command in the agent. Existing clients running older binaries need
+Enable sharing once for each SQLite store. Keep the agent’s
+existing `aidememo --store PATH mcp` command. Existing clients running older binaries need
 an MCP reconnect to pick up the new executable.
 
 ```bash
@@ -317,13 +317,15 @@ a sidecar present, promoted weak/CJK queries still pay the embedding-model cold
 load. The auto-hybrid path falls back to BM25 if semantic promotion fails. For
 repeated agent calls, run through the daemon so the model is warm.
 
-Each stdio client starts its own `aidememo mcp` process. Empty source scopes skip Model2Vec loading. The main store and its archive share one model. After one minute
+Each stdio client starts its own `aidememo mcp` process. Empty source scopes
+skip Model2Vec loading. The main store and its archive share one model.
+In standalone mode, after one minute
 without a Model2Vec request, that process unloads the model between requests.
 Pings and BM25-only searches do not extend the deadline. The next semantic
 request pays the model load cost again. The SQLite connection, cached vectors
 and HNSW index stay available. Set `AIDEMEMO_MCP_MODEL_IDLE_SECS` in the MCP
 server environment to change the interval in seconds, or use `0` to keep the
-model loaded. This setting applies only to stdio Model2Vec clients.
+model loaded. In shared mode, the same timeout retires the server process.
 
 For daemon-backed stores, `search.auto_hybrid=true` prewarms the semantic
 provider and configured HNSW index in a background task after the listener for
