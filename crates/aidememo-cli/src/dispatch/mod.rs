@@ -250,6 +250,15 @@ fn dispatch_ops(
         }
         Command::Mcp(sub) => {
             let path = sub.wiki_root.unwrap_or_else(|| store_path.to_path_buf());
+            if let Some(action) = sub.shared {
+                #[cfg(unix)]
+                return cmd::mcp::shared::manage(&path, config, &action)
+                    .map_err(|e| AideMemoError::Internal(format!("shared MCP: {e:#}")));
+                #[cfg(not(unix))]
+                return Err(AideMemoError::Internal(format!(
+                    "shared MCP ({action}) requires Unix"
+                )));
+            }
             cmd::mcp_stdio::run_mcp(path, config)
         }
         Command::McpInstall(sub) => {
