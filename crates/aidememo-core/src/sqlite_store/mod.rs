@@ -105,6 +105,13 @@ impl SqliteStore {
         })
     }
 
+    pub(crate) fn data_version(&self) -> Result<i64> {
+        self.with_conn_retry(|conn| {
+            conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+                .map_err(|e| sqlite_read("pragma", "data_version", e))
+        })
+    }
+
     fn lookup_entity_id_by_name(conn: &Connection, name: &str) -> Result<Option<String>> {
         conn.query_row(
             "SELECT entity_id FROM entity_names WHERE name_lower = ?1",

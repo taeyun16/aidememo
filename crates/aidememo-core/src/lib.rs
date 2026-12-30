@@ -200,6 +200,15 @@ impl AideMemo {
         resolved
     }
 
+    /// Detect external commits on a long-lived read connection. Compare values
+    /// only on this same handle. Writes through this handle do not increment it.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot read its data version.
+    pub fn data_version(&self) -> Result<i64> {
+        self.store.read().data_version()
+    }
+
     /// Execute a read-only SQL analytics query against the SQLite store.
     ///
     /// # Errors

@@ -11,7 +11,7 @@ fn main() {
         (
             "../../plugins/rex",
             "assets/rex",
-            &["aidememo.lua", "aidememo-events.lua"][..],
+            &["aidememo.lua", "aidememo-events.lua", "aidememo-memory.lua"][..],
         ),
     ];
 

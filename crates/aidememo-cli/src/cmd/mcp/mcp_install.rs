@@ -552,6 +552,9 @@ fn install_codex_profile(
             path.display()
         )));
     }
+    let existing_entry = servers_table
+        .get("aidememo")
+        .and_then(toml::Value::as_table);
     let mut entry = toml::value::Table::new();
     entry.insert("command".into(), toml::Value::String("aidememo".into()));
     entry.insert(
@@ -563,10 +566,37 @@ fn install_codex_profile(
                 .collect(),
         ),
     );
-    let env: toml::value::Table = agent_env(source_id, actor_id)
-        .into_iter()
-        .map(|(k, v)| (k, toml::Value::String(v)))
-        .collect();
+    let mut env_vars = Vec::new();
+    if let Some(arr) = existing_entry
+        .and_then(|t| t.get("env_vars"))
+        .and_then(toml::Value::as_array)
+    {
+        for var in arr
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !env_vars.iter().any(|existing: &String| existing == var) {
+                env_vars.push(var.to_string());
+            }
+        }
+    }
+    if !env_vars.iter().any(|v| v == "REX_BLOCK") {
+        env_vars.push("REX_BLOCK".to_string());
+    }
+    entry.insert(
+        "env_vars".into(),
+        toml::Value::Array(env_vars.into_iter().map(toml::Value::String).collect()),
+    );
+    let mut env: toml::value::Table = existing_entry
+        .and_then(|t| t.get("env"))
+        .and_then(toml::Value::as_table)
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in agent_env(source_id, actor_id) {
+        env.insert(k, toml::Value::String(v));
+    }
     if !env.is_empty() {
         entry.insert("env".into(), toml::Value::Table(env));
     }

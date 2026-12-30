@@ -161,6 +161,7 @@ fn dispatch_workflow(
         Command::Pending(sub) => cmd::pending::run_pending(sub, store_path, config, json),
         Command::Rex(cmd::rex::RexSub::Sync) => sync::handle_rex_sync(store_path, config, json),
         Command::Rex(cmd::rex::RexSub::Setup {
+            memory,
             force,
             print,
             no_agents,
@@ -170,6 +171,7 @@ fn dispatch_workflow(
             store_path,
             config,
             cmd::setup::rex_bootstrap::RexSetupArgs {
+                memory,
                 lua_module: include_str!("../../assets/rex/aidememo.lua"),
                 lua_events: include_str!("../../assets/rex/aidememo-events.lua"),
                 force,

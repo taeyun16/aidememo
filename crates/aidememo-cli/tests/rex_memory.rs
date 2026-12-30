@@ -1,0 +1,241 @@
+//! All paths, the Rex event stream and the store belong to the test.
+#![cfg(unix)]
+use serde_json::Value;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, time::Duration};
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    store: PathBuf,
+    rex: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        // Keep Unix socket names shorter than macOS sun_path even under nested CI temp dirs.
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let store = home.join("store.sqlite");
+        let rex = home.join("rex");
+        fs::create_dir(home.join("work")).unwrap();
+        fs::create_dir(home.join("linked")).unwrap();
+        fs::create_dir(home.join("linked/nested")).unwrap();
+        fs::write(&rex,r#"#!/bin/sh
+case "$*" in
+  *whoami*) echo '{"host_id":"local-test","endpoint":"unix:test","session_id":"session:a","window_id":"window:a","block_id":"block:a"}';;
+  *"do --all"*)
+    test -z "$REX_BLOCK$AIDEMEMO_ACTOR_ID$AIDEMEMO_SOURCE_ID" || exit 1
+    while true; do
+      printf '{"panes":{"block:a":{"session":"session:a","window":"window:a","cwd":"%s/work","pid":100,"program":"codex"}}}\n' "$HOME"
+      if test -f "$HOME/restart"; then rm "$HOME/restart"; exit 0; fi
+      sleep 0.35
+    done;;
+  *) exit 1;;
+esac
+"#).unwrap();
+        fs::set_permissions(&rex, fs::Permissions::from_mode(0o700)).unwrap();
+        let f = Self {
+            _tmp: tmp,
+            home,
+            store,
+            rex,
+        };
+        let path = f.store.to_str().unwrap();
+        let res = f
+            .cmd()
+            .args([
+                "project",
+                "create",
+                "work",
+                "--workspace",
+                ".",
+                "--worktree",
+                "../linked",
+                "--path",
+                path,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        f.json(&["fact", "add", "one", "--type", "lesson"]);
+        f
+    }
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_aidememo"));
+        cmd.env_clear()
+            .env("PATH", "/bin:/usr/bin")
+            .env("HOME", &self.home)
+            .env("REX_BLOCK", "block:a")
+            .env("AIDEMEMO_REX_BIN", &self.rex)
+            .current_dir(self.home.join("work"))
+            .arg("--store")
+            .arg(&self.store)
+            .arg("--json");
+        cmd
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.cmd().args(["rex", "memory", "stop"]).output();
+    }
+}
+
+#[test]
+fn observer_scope_lifecycle_and_external_writes() {
+    let f = Fixture::new();
+    let hook = ["rex", "session-start", "--agent", "codex"];
+    let start = ["rex", "memory", "start"];
+    let status = ["rex", "memory", "status"];
+    assert_eq!(f.json(&hook)["memory_cache_hit"], false);
+    let out = f
+        .cmd()
+        .env("AIDEMEMO_SOURCE_ID", "other")
+        .env("AIDEMEMO_ACTOR_ID", "caller")
+        .args(start)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let worker: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(worker["connected"], true);
+    assert_eq!(worker["pid"], f.json(&start)["pid"]);
+    let first = f.json(&hook);
+    assert_eq!(first["memory_cache_hit"], true);
+    assert_eq!(first["recent_facts"][0]["preview"], "one");
+    let out = f
+        .cmd()
+        .env("AIDEMEMO_SOURCE_ID", "other")
+        .args(hook)
+        .output()
+        .unwrap();
+    let isolated: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(isolated["memory_cache_hit"], false);
+    assert_eq!(isolated["recent_facts"], serde_json::json!([]));
+    let changed = f.cmd().current_dir(&f.home).args(hook).output().unwrap();
+    let other: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(other["memory_cache_hit"], false);
+    assert_eq!(other["scope"]["write_source_id"], "rex-tab:window:a");
+    f.json(&["fact", "add", "two", "--type", "decision"]);
+    assert_eq!(f.json(&hook)["recent_facts"][0]["preview"], "two");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(f.json(&hook)["memory_cache_hit"], true);
+    let report = f.json(&status);
+    assert_eq!(report["agents"]["codex"]["panes"], 1);
+    assert!(report["hits"].as_u64().unwrap() >= 2);
+    assert!(!report.to_string().contains("preview"));
+    assert_eq!(f.json(&["rex", "memory", "stop"])["running"], false);
+    assert_eq!(f.json(&hook)["memory_cache_hit"], false);
+    assert_eq!(f.json(&status)["running"], false);
+}
+
+#[test]
+fn scoped_review_and_setup_preview() {
+    let f = Fixture::new();
+    let preview = f.json(&["rex", "setup", "--no-agents", "--memory", "--print"]);
+    assert_eq!(preview["would_start_memory"], true);
+    assert!(!f.home.join(".config/rex/init.lua").exists());
+    let item = f.json(&["rex", "memory", "suggest", "--type", "decision", "choose x"]);
+    let id = item["id"].as_str().unwrap();
+    let queue = ["rex", "memory", "pending"];
+    let context = ["rex", "memory", "context"];
+    assert_eq!(f.json(&queue)[0]["source_id"], "work");
+    assert_eq!(
+        f.json(&context)["recent_facts"].as_array().unwrap().len(),
+        1
+    );
+    let approve = ["rex", "memory", "approve", id];
+    assert!(
+        !f.cmd()
+            .env("AIDEMEMO_SOURCE_ID", "other")
+            .args(approve)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(f.json(&approve)["fact_id"].is_string());
+    assert_eq!(f.json(&context)["recent_facts"][0]["preview"], "choose x");
+    assert_eq!(f.json(&queue), serde_json::json!([]));
+    let item = f.json(&["rex", "memory", "suggest", "skip me"]);
+    f.json(&["rex", "memory", "discard", item["id"].as_str().unwrap()]);
+    assert_eq!(
+        f.json(&context)["recent_facts"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn linked_checkout_and_nested_workspace_use_deepest_authorized_root() {
+    let f = Fixture::new();
+    let read = |cwd: &str| {
+        let out = f
+            .cmd()
+            .current_dir(f.home.join(cwd))
+            .args(["rex", "memory", "context"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(read("linked")["recent_facts"][0]["preview"], "one");
+    let created = f
+        .cmd()
+        .args([
+            "project",
+            "create",
+            "nested",
+            "--path",
+            f.store.to_str().unwrap(),
+            "--workspace",
+            "../linked/nested",
+        ])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    assert_eq!(read("linked/nested")["scope"]["write_source_id"], "nested");
+    assert_eq!(read("linked/nested")["recent_facts"], serde_json::json!([]));
+    assert_eq!(read("linked")["scope"]["write_source_id"], "work");
+}
+
+#[test]
+fn disconnected_observer_falls_back_then_recovers() {
+    let f = Fixture::new();
+    let pid = f.json(&["rex", "memory", "start"])["pid"].clone();
+    fs::write(f.home.join("restart"), "").unwrap();
+    let wait_for = |ready: bool| {
+        for _ in 0..60 {
+            let state = f.json(&["rex", "memory", "status"]);
+            assert_eq!(state["pid"], pid);
+            if state["reconnects"] == 1 && state["connected"] == ready {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(f.json(&["rex", "memory", "status"])["connected"], ready);
+    };
+    wait_for(false);
+    let fallback = f.json(&["rex", "memory", "context"]);
+    assert_eq!(fallback["memory_cache_hit"], false);
+    assert_eq!(fallback["recent_facts"][0]["preview"], "one");
+    wait_for(true);
+    assert_eq!(
+        f.json(&["rex", "memory", "context"])["memory_cache_hit"],
+        true
+    );
+}

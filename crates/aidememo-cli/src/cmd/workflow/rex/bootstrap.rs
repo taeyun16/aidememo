@@ -23,8 +23,8 @@ struct PendingHandoffSummary {
     target_rex_tab: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct RecentFactSummary {
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub(super) struct RecentFactSummary {
     id: String,
     fact_type: String,
     preview: String,
@@ -41,6 +41,7 @@ struct SessionStartPayload {
     scope: ResolvedRexScope,
     pending_handoffs: Vec<PendingHandoffSummary>,
     recent_facts: Vec<RecentFactSummary>,
+    memory_cache_hit: bool,
 }
 
 /// Returns `(shared_skill_installed, claude_hook_installed, codex_hook_installed)`.
@@ -113,12 +114,24 @@ pub(super) fn run_session_start(
     if !in_rex_pane && !json {
         return Ok(String::new());
     }
-    let scope = resolve_rex_scope(store_path, config);
+    let mut scope = resolve_rex_scope(store_path, config);
+    if let Some(source) = env_nonempty("AIDEMEMO_SOURCE_ID") {
+        scope.write_source_id = aidememo_core::types::primary_write_source_id(Some(&source));
+        scope.read_source_id =
+            aidememo_core::types::join_source_scopes(Some(&source), std::iter::empty());
+        scope.linked_sources.clear();
+    }
     let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID").or_else(|| clean_opt(agent.as_deref()));
-    let (pending_handoffs, recent_facts) = if store_path.is_file() {
-        collect_pane_context(store_path, config, &scope, actor_hint.as_deref())
+    let (pending_handoffs, recent_facts, memory_cache_hit) = if store_path.is_file() {
+        collect_pane_context(
+            store_path,
+            config,
+            &scope,
+            actor_hint.as_deref(),
+            agent.as_deref(),
+        )
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), false)
     };
     let payload = SessionStartPayload {
         ok: true,
@@ -129,6 +142,7 @@ pub(super) fn run_session_start(
         scope,
         pending_handoffs,
         recent_facts,
+        memory_cache_hit,
     };
     if json {
         return to_pretty_json(&payload, "rex session-start");
@@ -153,6 +167,7 @@ fn format_disabled_session_start(
         scope: ResolvedRexScope::default(),
         pending_handoffs: Vec::new(),
         recent_facts: Vec::new(),
+        memory_cache_hit: false,
     };
     to_pretty_json(&payload, "rex session-start")
 }
@@ -162,15 +177,23 @@ fn collect_pane_context(
     config: &Config,
     scope: &ResolvedRexScope,
     actor_hint: Option<&str>,
-) -> (Vec<PendingHandoffSummary>, Vec<RecentFactSummary>) {
+    agent: Option<&str>,
+) -> (Vec<PendingHandoffSummary>, Vec<RecentFactSummary>, bool) {
+    let cached = super::memory::cached(store_path, scope, agent);
     let mut cfg = config.clone();
     cfg.store.lock_retry_ms = cfg.store.lock_retry_ms.max(500);
     let Ok(wiki) = AideMemo::open(store_path, cfg) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     let handoffs = collect_pane_handoffs(&wiki, scope, actor_hint);
-    let facts = collect_tab_facts(&wiki, scope);
-    (handoffs, facts)
+    if let Some(facts) = cached {
+        return (handoffs, facts, true);
+    }
+    (
+        handoffs,
+        collect_tab_facts(&wiki, scope).unwrap_or_default(),
+        false,
+    )
 }
 
 fn collect_pane_handoffs(
@@ -233,21 +256,22 @@ fn handoff_matches_pane(
     actor_matches || source_matches
 }
 
-fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFactSummary> {
+pub(super) fn collect_tab_facts(
+    wiki: &AideMemo,
+    scope: &ResolvedRexScope,
+) -> Result<Vec<RecentFactSummary>, AideMemoError> {
     let Some(source) = scope
         .read_source_id
         .clone()
         .or_else(|| scope.write_source_id.clone())
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(mut facts) = wiki.fact_list(FactListOpts {
+    let mut facts = wiki.fact_list(FactListOpts {
         source_id: Some(source),
         current_only: true,
         ..Default::default()
-    }) else {
-        return Vec::new();
-    };
+    })?;
     // fact_list returns oldest first. Rank the scoped set before truncating.
     let pinned = facts
         .iter()
@@ -267,7 +291,7 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
         );
         std::cmp::Reverse((high_signal, f.observed_at.unwrap_or(f.created_at)))
     });
-    pinned
+    Ok(pinned
         .into_iter()
         .chain(facts)
         .take(3)
@@ -276,7 +300,7 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
             fact_type: f.fact_type.to_string(),
             preview: single_line_preview(&f.content, 90, "..."),
         })
-        .collect()
+        .collect())
 }
 
 fn format_session_start_text(payload: &SessionStartPayload) -> String {

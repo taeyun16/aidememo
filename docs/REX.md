@@ -29,7 +29,7 @@ Run one command to configure Rex, promote the shared SQLite WAL ledger, and regi
 aidememo rex setup --force
 ```
 
-`aidememo rex setup --force` performs four steps atomically:
+`aidememo rex setup --force` performs four steps:
 
 1. **Rex Lua integration**: writes `~/.config/rex/aidememo.lua` and `~/.config/rex/aidememo-events.lua`, inserts `require("aidememo")` into `~/.config/rex/init.lua`, and runs `rex config check`.
 2. **Global WAL store promotion**: promotes an unconfigured default store to `~/.aidememo/store.sqlite` and sets `store.lock_retry_ms = 5000` in `~/.aidememo/config.toml` so concurrent CLI and MCP callers across tabs share one WAL database without lock contention (pass `--keep-store` to keep the existing `store.path`).
@@ -52,6 +52,65 @@ rex config reload
 ```
 
 For interactive agent panes that were already open before running setup, reconnect MCP (`/mcp`) or trigger the `aidememo_prime_pane` palette action (`AideMemo: Prime Current Agent Pane`), which injects a one-line prompt telling the pane to run `aidememo rex session-start` (or call `aidememo_context` and `aidememo_handoff_inbox`).
+
+### Local pane memory on Unix
+
+Run `aidememo rex setup --memory` for initial setup. On a configured host, use
+`aidememo rex memory start` to leave existing agent settings untouched.
+
+```bash
+aidememo rex setup --memory --no-agents --print
+aidememo rex memory start
+aidememo --json rex memory status
+aidememo --json rex memory context
+aidememo rex memory stop
+```
+
+One observer per store starts an embedded Lua script with `rex do --all`.
+It follows local terminal process changes for the current OS user and checks
+open panes again every five seconds. It needs access to the local Rex Unix
+socket. It reads process metadata only and never types into panes. A dropped
+stream triggers a reconnect. Use `aidememo rex memory run` for foreground
+diagnostics or a per-user service manager. Background start does not install
+a login service. Restart it after reboot or a binary upgrade.
+
+Codex and Claude can use their existing trusted SessionStart hooks. Other
+agents can run `aidememo rex memory context` from the pane. The observer
+does not send unsolicited model prompts or replace MCP tools.
+
+The observer holds up to three current fact previews per pane in memory.
+A hook checks the store, host, session, window, block, canonical working
+directory, read source, and SQLite data version. A miss or an unavailable
+observer falls back to a live read. Actor-specific handoffs always use a
+live read. Check `memory_cache_hit` in JSON context output. The status
+counters describe observed processes and requests, without recording the
+fact text. They cannot confirm that a model used a result.
+
+To share one project source across explicitly selected local checkouts,
+repeat `--worktree` as needed. Register independent repositories under
+different names. The deepest matching registered directory wins for the
+same store. Existing session bindings and linked tabs keep their scope.
+
+```bash
+aidememo project create app --path "$HOME/.aidememo/store.sqlite" \
+  --workspace "$HOME/lab/app" --worktree "$HOME/lab/app-review"
+aidememo project show app
+```
+
+To save a summary for review, pass a short message or pipe up to 8192
+bytes on stdin. The configured write privacy policy runs before queuing.
+Suggestions are stored locally in a private directory under
+`~/.aidememo/rex-memory`. Only the same store and primary source may
+review them. Approval uses the original actor ID when provided. Nothing
+is saved automatically on process exit.
+
+```bash
+printf '%s\n' 'Lesson: check the migration before deploying.' | aidememo rex memory suggest --type lesson
+aidememo rex memory pending
+aidememo rex memory approve ID
+# To reject a different suggestion
+aidememo rex memory discard ID
+```
 
 ## 3. 4-Tier Topology (`Host -> Session -> Tab -> Pane`)
 

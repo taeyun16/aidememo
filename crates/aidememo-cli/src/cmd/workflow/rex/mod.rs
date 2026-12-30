@@ -2,6 +2,7 @@
 
 pub mod bootstrap;
 pub mod cluster;
+pub mod memory;
 pub mod sessions;
 pub mod topology;
 
@@ -39,6 +40,9 @@ const REX_INIT_BLOCK: &str = "-- BEGIN aidememo-rex\nrequire(\"aidememo\")\n-- E
 
 #[derive(Debug, Clone, Bpaf)]
 pub enum RexSub {
+    /// Manage shared local Rex memory and review explicit memory suggestions
+    #[bpaf(command("memory"))]
+    Memory(#[bpaf(external(memory::memory_sub))] memory::MemorySub),
     /// Show Rex integration status, active session binding, and Lua setup state
     #[bpaf(command("status"))]
     Status,
@@ -100,6 +104,9 @@ pub enum RexSub {
     /// Install Rex Lua integration, host shared store, agent skills/MCP, and SessionStart hooks
     #[bpaf(command("setup"))]
     Setup {
+        /// Start the local Rex memory watcher after setup (Unix)
+        #[bpaf(long("memory"), switch)]
+        memory: bool,
         /// Overwrite existing Aidememo Rex Lua integration and agent registrations
         #[bpaf(long("force"), short('f'), switch)]
         force: bool,
@@ -293,6 +300,7 @@ pub fn run_rex(
     json: bool,
 ) -> Result<String, AideMemoError> {
     match sub {
+        RexSub::Memory(sub) => memory::run(sub, store_path, &config, json),
         RexSub::Status => run_status(store_path, &config, json),
         RexSub::Bind {
             rex_session,

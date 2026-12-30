@@ -30,6 +30,12 @@ fn base_cmd(home: &Path, config_path: &Path, store_path: &Path) -> Command {
     let mut cmd = Command::new(aidememo_bin());
     cmd.env("HOME", home)
         .env("AIDEMEMO_CONFIG", config_path)
+        // rex setup --force must never follow an inherited profile outside the test home.
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ANTIGRAVITY_CONFIG_DIR")
+        .env_remove("HERMES_HOME")
+        .env_remove("PI_CODING_AGENT_DIR")
         .env_remove("AIDEMEMO_STORE")
         .env_remove("AIDEMEMO_SESSION_ID")
         .env_remove("AIDEMEMO_SOURCE_ID")
@@ -1775,6 +1781,18 @@ fn rex_setup_auto_bootstraps_detected_agents_hooks_and_session_start_context_e2e
         .unwrap(),
     )
     .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        concat!(
+            "[mcp_servers.aidememo]\n",
+            "command = \"aidememo\"\n",
+            "args = [\"mcp\"]\n",
+            "env_vars = [\"USER_VAR\"]\n\n",
+            "[mcp_servers.aidememo.env]\n",
+            "USER_STATIC = \"preserved\"\n",
+        ),
+    )
+    .unwrap();
 
     let claude_log = tmp.path().join("claude_mcp.log");
     let fake_rex = write_executable(
@@ -1860,11 +1878,46 @@ echo '{}'
 
     let codex_cfg = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
     assert!(codex_cfg.contains(expected_store.to_str().unwrap()));
+    let codex_toml: toml::Value = codex_cfg.parse().unwrap();
+    let codex_aidememo = &codex_toml["mcp_servers"]["aidememo"];
+    assert_eq!(
+        codex_aidememo["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["USER_VAR", "REX_BLOCK"]
+    );
+    assert_eq!(
+        codex_aidememo["env"]["USER_STATIC"].as_str(),
+        Some("preserved")
+    );
     let agy_cfg = fs::read_to_string(home.join(".gemini/antigravity/mcp_config.json")).unwrap();
     assert!(agy_cfg.contains(expected_store.to_str().unwrap()));
 
     let setup_again = run_zero(&repo_a, None, &["--json", "rex", "setup", "--force"]);
     assert!(setup_again.status.success());
+
+    let codex_toml_again: toml::Value =
+        fs::read_to_string(home.join(".codex/config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    let codex_aidememo_again = &codex_toml_again["mcp_servers"]["aidememo"];
+    assert_eq!(
+        codex_aidememo_again["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["USER_VAR", "REX_BLOCK"]
+    );
+    assert_eq!(
+        codex_aidememo_again["env"]["USER_STATIC"].as_str(),
+        Some("preserved")
+    );
 
     let claude_settings: Value =
         serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap())

@@ -59,6 +59,9 @@ pub struct ProjectConfig {
     /// Absolute workspace root. Opts this store into project-name source scoping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<PathBuf>,
+    /// Additional explicitly approved checkouts sharing this project's source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<PathBuf>,
 }
 
 /// One local coding-agent installation/account runtime.

@@ -570,6 +570,15 @@ fn mcp_install_codex_writes_fresh_config() {
     let parsed = c.toml(".codex/config.toml");
     let entry = &parsed["mcp_servers"]["aidememo"];
     assert_eq!(entry["command"].as_str(), Some("aidememo"));
+    assert_eq!(
+        entry["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["REX_BLOCK"]
+    );
     let args: Vec<Value> = entry["args"]
         .as_array()
         .unwrap()
@@ -662,6 +671,60 @@ fn mcp_install_codex_force_overwrites() {
     assert!(
         stdout.contains("Updated"),
         "expected 'Updated' verb, got: {stdout}"
+    );
+}
+
+#[test]
+fn mcp_install_codex_forwards_rex_block_and_preserves_env_on_reinstall() {
+    let c = TestCtx::new();
+    let cfg_path = c.path(".codex/config.toml");
+    std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &cfg_path,
+        concat!(
+            "[mcp_servers.aidememo]\n",
+            "command = \"aidememo\"\n",
+            "args = [\"mcp\"]\n",
+            "env_vars = [\"CUSTOM_PASSTHROUGH\"]\n\n",
+            "[mcp_servers.aidememo.env]\n",
+            "CUSTOM_KEY = \"keep-me\"\n",
+            "AIDEMEMO_ACTOR_ID = \"old-actor\"\n",
+        ),
+    )
+    .unwrap();
+
+    c.ok("mcp-install --target codex --force --actor-id new-actor");
+    let parsed = c.toml(".codex/config.toml");
+    let entry = &parsed["mcp_servers"]["aidememo"];
+    assert_eq!(
+        entry["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["CUSTOM_PASSTHROUGH", "REX_BLOCK"]
+    );
+    assert_eq!(entry["env"]["CUSTOM_KEY"].as_str(), Some("keep-me"));
+    assert_eq!(entry["env"]["AIDEMEMO_ACTOR_ID"].as_str(), Some("new-actor"));
+
+    // Reinstalling without --actor-id keeps existing env values and deduplicates env_vars.
+    c.ok("mcp-install --target codex --force");
+    let parsed_again = c.toml(".codex/config.toml");
+    let entry_again = &parsed_again["mcp_servers"]["aidememo"];
+    assert_eq!(
+        entry_again["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["CUSTOM_PASSTHROUGH", "REX_BLOCK"]
+    );
+    assert_eq!(entry_again["env"]["CUSTOM_KEY"].as_str(), Some("keep-me"));
+    assert_eq!(
+        entry_again["env"]["AIDEMEMO_ACTOR_ID"].as_str(),
+        Some("new-actor")
     );
 }
 
