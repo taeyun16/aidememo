@@ -57,6 +57,7 @@ adding scratch note files.
 
 | Script | Purpose |
 |---|---|
+| `rex-share-launchd.py` | Preview or install user agents for [Rex project sharing](../docs/REX.md#share-selected-projects-between-two-trusted-machines) on macOS. Use `--apply` to install or `--remove --apply` to unload. |
 | `install.sh` | One-line installer used by README. Downloads the matching macOS/Linux release archive, verifies `SHA256SUMS`, and installs the CLI without requiring Rust. |
 | `prepare-continuity-demo.sh` | Recreate the deterministic Hermes to Codex to Claude Code project-memory handoff used by the cross-agent continuity recording guide. |
 | `setup-hermes-test-env.sh` | Create an isolated Hermes profile for plugin smoke tests. |

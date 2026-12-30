@@ -313,7 +313,90 @@ aidememo handoff send reviewer \
   --done-when "Tests pass and result fact recorded"
 ```
 
-To share one canonical store across a multi-host Rex cluster:
+### Share selected projects between two trusted machines
+
+Open **AideMemo: View Pane Memory** from a local terminal. The sharing row
+opens **Project Sharing…** with the current project, role, matched projects,
+last exchange and pause control. The client also offers **Sync selected
+projects now**. **Review Memory…** lists suggestions for the active write
+scope. In a selected project, choose **Keep on this Mac** when reviewing a
+suggestion or saving a new fact via **Remember Fact…** to exclude it from
+this exchange. This does not retract any previously shared copy.
+
+Each machine keeps its own SQLite store, MCP, review queue and local Rex
+role. Project sharing runs separately. Use a trusted Rex connection between
+two accounts you control. The transport relies on the Rex connection and
+private Unix sockets under `~/.aidememo/rex-share`. A process with access
+to that account can also use the socket. No HTTP listener is required.
+
+Register the same project name on each machine, using its local workspace
+and existing store path. Check `aidememo project list` first. Skip creation
+for an existing matching project. The examples assume the default store.
+
+```bash
+aidememo project create example --workspace "$HOME/src/example" --path "$HOME/.aidememo/store.sqlite"
+```
+
+On the client, configure the allowed names and start the service. On macOS,
+run the installer from the checkout, omitting `--apply` for a preview.
+
+```bash
+aidememo rex share setup --role client --source example
+python3 scripts/rex-share-launchd.py --apply
+```
+
+On the primary, use the client's Rex host label and a persistent session
+that already exists there. Keep that session available across restarts.
+
+```bash
+aidememo rex share setup --role primary --source example
+python3 scripts/rex-share-launchd.py --peer laptop --session Memory --apply
+```
+
+The per-user agents run at login and retry after exit. For manual operation
+on Unix, run `aidememo rex share run` on both machines and keep this reverse
+forward running on the primary in a separate terminal.
+
+```bash
+rex -S laptop --autostart=false forward new -s Memory -R "~/.aidememo/rex-share/peer.sock:$HOME/.aidememo/rex-share/primary.sock"
+```
+
+Repeat `--source` for each allowed name. Running setup again replaces
+the list and preserves pause state. The client sends its list of names to
+the primary during negotiation. Only exact matches can exchange facts.
+By default this includes existing and future current decisions, lessons
+and conventions. Both sides must specify `--include-notes` to add notes,
+claims, patterns and errors. The exchange sends project, type, text and
+observation time. Review the text itself for sensitive details. Known secret
+prefixes, private/local-only/no-share tags, imported records, and items
+over 16 KiB are excluded. Each message is limited to 4 MiB.
+
+The client retries every 30 seconds. When the eligible set changes it sends
+a snapshot. Received facts are deduplicated locally and tagged `rex-shared`.
+Counts refer to exchanged items, including duplicates. An edit can add
+a new fact. Deletions, supersession, pins, review queues and handoffs do
+not propagate. Each side must remove unwanted copies independently.
+
+```bash
+aidememo --json rex share status
+aidememo rex share sync                  # client only
+aidememo rex share pause                 # all selected projects on this machine
+aidememo rex share resume
+aidememo rex memory approve --local-only ID
+python3 scripts/rex-share-launchd.py --remove --apply  # run on each Mac to unload jobs
+```
+
+For an active project check `running`, `matched` and `recent_exchange`.
+The last field covers the preceding 90 seconds. If stale, check both
+services, pause state, project names, the remote session and
+`rex -S laptop forward ls --json`. Local reads and writes remain available
+while offline. Unloading the jobs preserves settings and stored facts.
+
+### Full-store cluster
+
+`aidememo rex sync` exchanges the entire store in both directions.
+Project filters and local-only tags above apply only to `rex share`.
+Use the following commands only when both hosts may access all sources.
 
 ```bash
 # On the Primary host: starts authenticated mcp-serve and generates ~/.aidememo/primary.token
@@ -345,7 +428,7 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 
 ### Lua Palette Actions
 
-`~/.config/rex/aidememo.lua` registers nine Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
+`~/.config/rex/aidememo.lua` registers eleven Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
 
 | Action name | Purpose |
 |---|---|
@@ -357,6 +440,8 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 | `aidememo_tab_link` | Link another Rex Tab or unlink existing Tab links |
 | `aidememo_hosts` | Inspect cluster role, probe `rex hosts`, or run `rex sync` |
 | `aidememo_pane_context` | View recent memory and pending handoffs in the current pane |
+| `aidememo_project_share` | Inspect project sharing and pause, resume or sync |
+| `aidememo_review_memory` | Review suggestions and save or discard a selected item |
 | `aidememo_prime_pane` | Send a one-line context-loading prompt to the active agent pane |
 
 ### Diagnostics
