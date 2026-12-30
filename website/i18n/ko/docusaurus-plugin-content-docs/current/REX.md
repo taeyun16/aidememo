@@ -284,7 +284,7 @@ python3 scripts/rex-share-launchd.py --remove --apply  # run on each Mac to unlo
 
 ### 전체 저장소 클러스터
 
-`aidememo rex sync`는 모든 출처의 변경 사항을 양방향으로 전송합니다. 위에서 설명한 프로젝트 필터와 로컬 전용 태그는 `rex share`에만 적용됩니다. 양쪽 호스트가 모든 출처에 접근해도 되는 경우에만 다음 명령을 사용하세요.
+`aidememo rex sync`는 모든 출처의 변경 사항을 양방향으로 전송합니다. 위에서 설명한 프로젝트 필터와 로컬 전용 태그는 `rex share`에만 적용됩니다. 양쪽 호스트가 모든 출처에 접근해도 되는 경우에만 다음 명령을 사용하세요. 클라이언트가 합류하기 전에 생성된 토큰 파일을 클라이언트의 지정 경로에 안전하게 전달하세요.
 
 ```bash
 # Primary 호스트: 인증된 mcp-serve를 시작하고 ~/.aidememo/primary.token 생성
@@ -314,6 +314,16 @@ MCP에서는 `aidememo_handoff_inbox`의 `action: "topology"` 또는 `action: "h
 
 - **재개 신뢰 규칙 (`OSC 7577`)**: `~/.config/rex/aidememo.lua`는 `resume.trust.aidememo_watch`, `resume.trust.aidememo_serve`, `resume.trust.aidememo_pending` 규칙을 등록해 Rex 재시작 후 장기 실행 프로세스를 안전하게 복원합니다. `aidememo`는 자식 프로세스를 실행할 때 `OSC7577_TOKEN`을 제거해 자식 CLI가 부모 패인의 재개 프레임을 위조하지 못하게 합니다.
 
+### 팔레트에서 대상 터미널 고르기
+
+각 메뉴는 호출한 터미널을 기준으로 동작합니다. 전체 화면 에이전트가 셸 경로를 알리지 않은 경우에도 포그라운드 프로세스의 작업 폴더로 프로젝트를 찾습니다. Rex에서 대상 정보가 누락되면 세션, 에이전트, 작업 폴더, 블록 ID 끝자리를 확인하고 터미널을 고르세요. 취소하면 아무 작업도 하지 않습니다. 선택할 터미널이 없으면 프로젝트에서 셸을 여세요. 터미널에서 현재 패인을 지정해 화면 입력 없이 조회할 수도 있습니다.
+
+```bash
+rex do -s "$REX_BLOCK" -b "$REX_BLOCK" aidememo_pane_context json=true --json
+```
+
+데스크톱에서 등록된 Rex 원격 호스트에 연결한 경우 **View Pane Memory**, **Project Sharing…**, **Review Memory…**에서 원격 기억의 미리보기, 공유 상태, 검토 대기 개수를 조회할 수 있습니다. 원격 조회는 읽기 전용입니다. 승인이나 설정 변경은 해당 터미널이 실행되는 머신에서 진행하세요. 양쪽 모두 최신 플러그인이 필요합니다. 원격 호스트를 찾지 못하면 작업을 중단해 로컬 저장소에 잘못 기록되는 일을 방지합니다.
+
 ### Lua 팔레트 액션
 
 `~/.config/rex/aidememo.lua`는 11개의 Rex 커맨드 팔레트 액션을 등록하며 모든 호출에 `REX_BLOCK`을 전달합니다.
@@ -323,7 +333,7 @@ MCP에서는 `aidememo_handoff_inbox`의 `action: "topology"` 또는 `action: "h
 | `aidememo_search` | 검색어를 입력받아 `aidememo search`를 실행하고 선택한 팩트를 엽니다 |
 | `aidememo_remember` | 팩트 타입을 고르고 지속 가능한 팩트를 기록합니다 |
 | `aidememo_handoff_board` | `ready`, `in_progress`, `attention`, `returned` 상태의 핸드오프를 탐색합니다 |
-| `aidememo_session_canvas` | `aidememo session canvas`를 실행하는 새 탭을 엽니다 |
+| `aidememo_session_canvas` | 바인딩된 세션이나 현재 범위에서 선택한 세션의 `aidememo session canvas`를 새 탭에서 엽니다 |
 | `aidememo_workspace` | 왼쪽 셸, 오른쪽 캔버스/보드로 65/35 분할 레이아웃을 엽니다 |
 | `aidememo_tab_link` | 다른 Rex 탭을 연결하거나 기존 탭 연결을 해제합니다 |
 | `aidememo_hosts` | 클러스터 역할 확인, `rex hosts` 프로브, `rex sync` 실행을 수행합니다 |

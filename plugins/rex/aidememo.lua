@@ -40,31 +40,177 @@ end
 
 local function one_line(s, max_len)
   local cleaned = trim(string.gsub(tostring(s or ""), "%s+", " "))
-  if max_len and #cleaned > max_len then return string.sub(cleaned, 1, max_len - 3) .. "..." end
+  if max_len and #cleaned > max_len then
+    local cut = max_len - 3
+    while cut > 0 and cleaned:byte(cut + 1) >= 128 and cleaned:byte(cut + 1) < 192 do cut = cut - 1 end
+    return cleaned:sub(1,cut) .. "..."
+  end
   return cleaned
 end
 
-local function resolve_block_cwd(ctx)
-  if not ctx or not ctx.block_id or ctx.server ~= nil then return nil end
-  -- A full-screen agent may never emit a shell pwd notification.
+local function empty_pick(title, msg, subtitle)
+  rex.ui.pick({ title = title, items = { { id = "_empty", title = msg, subtitle = subtitle } } })
+end
+
+local function share_summary(data)
+  if not data.configured then return "Local only", "Project sharing is not configured" end
+  local when = type(data.age_seconds) == "number" and
+    ("Last exchange " .. tostring(data.age_seconds) .. "s ago") or "Waiting for first exchange"
+  local state = "Local only"
+  if data.paused then state = "Sharing paused"
+  elseif data.selected then
+    if not data.running then state = "Sharing service stopped"
+    elseif not data.recent_exchange then state = "Waiting for peer"
+    elseif not data.matched then state = "Local only · peer has not selected this project"
+    else state = "Shared · " .. data.current_project end
+  end
+  local scope = type(data.current_project) == "string" and data.current_project or "unscoped"
+  return state, scope .. " · " .. data.role .. " · " .. when
+end
+
+local function absolute_path(value)
+  if type(value) == "string" and value:sub(1,1) == "/" and not value:find("%z") then return value end
+end
+
+local function pane_cwd(ctx)
+  if not ctx.block_id or not ctx.session_id then return end
   local params = { block_id = ctx.block_id, session_id = ctx.session_id }
   local ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "process", params)
   local fg = ok and res and res.foreground
-  if fg and type(fg.cwd) == "string" and fg.cwd:sub(1, 1) == "/" then return fg.cwd end
+  local cwd = fg and absolute_path(fg.cwd)
+  if cwd then return cwd end
   ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "pwd", params)
-  if not ok or type(res) ~= "table" or type(res.pwd) ~= "string" then return nil end
-  local path = string.match(res.pwd, "^file://[^/]*(/.*)$")
-  if not path then return nil end
-  return (string.gsub(path, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+  if not ok or not res or type(res.pwd) ~= "string" then return end
+  if absolute_path(res.pwd) then return res.pwd end
+  local path = res.pwd:match("^file://[^/]*(/.*)$")
+  if path then
+    return absolute_path((path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)))
+  end
+end
+
+local function rex_json(argv)
+  local cmd = {M.rex_binary or "rex", "--autostart=false"}
+  for _, value in ipairs(argv) do cmd[#cmd+1] = value end
+  -- block call always emits JSON and rejects the --json flag.
+  if argv[1] ~= "block" or argv[2] ~= "call" then cmd[#cmd+1] = "--json" end
+  local result = rex.exec(cmd)
+  if result and result.ok then return decode_json(result.stdout) end
+end
+
+-- A palette invocation may have no session attachment. A short-lived Rex CLI
+-- can inspect local terminals across sessions without reading their screens.
+local list_panes = [[
+local out = {}
+local host = rex.call("server.status").host_id
+for _, s in ipairs(rex.call("session.list").sessions or {}) do
+  local data = rex.call("session.list_blocks", {session_id=s.session_id})
+  for _, b in ipairs(data and data.blocks or {}) do
+    if b.host_id == host and b.creator_name == "com.superlogical.terminal" and b.window_id then
+      local p = rex.block.call(b.creator_name, "process", {session_id=s.session_id,block_id=b.block_id})
+      local fg = p and p.foreground
+      if fg and fg.cwd then
+        out[#out+1] = {session_id=s.session_id,block_id=b.block_id,cwd=fg.cwd,
+          session=s.label,program=fg.name}
+      end
+    end
+  end
+end
+return out
+]]
+
+local function resolve_pane(ctx, interactive)
+  local cwd = pane_cwd(ctx)
+  if cwd then return {block_id=ctx.block_id,session_id=ctx.session_id,cwd=cwd} end
+  -- Recover an exact target even if the action stream isn't attached to it.
+  local panes = rex_json({"do","--all","-e",list_panes}) or {}
+  local choices, targets = {}, {}
+  for _, pane in ipairs(panes) do
+    if absolute_path(pane.cwd) and (not ctx.session_id or ctx.session_id == pane.session_id) then
+      if ctx.block_id == pane.block_id then return pane end
+      targets[pane.block_id] = pane
+      choices[#choices+1] = {id=pane.block_id,
+        title=(pane.session or pane.session_id) .. " · " .. (pane.program or "terminal"),
+        subtitle=pane.cwd,detail=pane.block_id:sub(-6)}
+    end
+  end
+  if not interactive then error("No terminal target. Pass -s SESSION -b BLOCK to rex do.", 0) end
+  if #choices == 0 then
+    empty_pick("AideMemo", "No running terminal found", "Open a local terminal in the project and try again")
+    return
+  end
+  local pick = rex.ui.pick({title="AideMemo: Choose a terminal",placeholder="Search by project or agent…",items=choices})
+  local selected = targets[pick]
+  if not selected then return end
+  -- The picker may have stayed open across a pane exit or directory change.
+  local current = rex_json({"block","call","-s",selected.session_id,"-b",selected.block_id,"process"})
+  if not current or not current.foreground or current.foreground.cwd ~= selected.cwd then
+    empty_pick("AideMemo", "Terminal changed", "Select the terminal again")
+    return
+  end
+  return selected
+end
+
+-- Desktop clients run the palette on the client machine. Only forward fixed,
+-- read-only JSON actions to a configured Rex peer that owns the exact block.
+local function remote_view(name,ctx,args)
+  local readonly = name == "aidememo_pane_context" or name == "aidememo_project_share"
+    or name == "aidememo_review_memory"
+  local data
+  if readonly and ctx.block_id and ctx.session_id then
+    local peers = rex_json({"hosts"})
+    for _, item in ipairs(peers and peers.hosts or {}) do
+      local host = item.host or {}
+      if host.label == ctx.server then
+        data = rex_json({"-S",host.label,"do","-s",ctx.session_id,"-b",ctx.block_id,name,"json=true"})
+        break
+      end
+    end
+  end
+  if args and args.json then
+    if not data then error("Cannot read the selected remote terminal. Check the Rex host and session.",0) end
+    return data
+  end
+  if not data then
+    empty_pick("AideMemo · Remote terminal", "Run this action on the owning Mac",
+      "In that terminal use aidememo rex memory context or aidememo rex share status")
+    return {cancelled=true}
+  end
+  local items = {}
+  if name == "aidememo_pane_context" then
+    for _, f in ipairs(data.recent_facts or {}) do
+      items[#items+1] = {id=f.id,title=f.preview,subtitle=f.fact_type}
+    end
+    for _, h in ipairs(data.pending_handoffs or {}) do
+      items[#items+1] = {id=h.handoff_id,title=h.focus,subtitle="Handoff to " .. h.to_actor}
+    end
+  elseif name == "aidememo_review_memory" then
+    items[1] = {id="count",title=tostring(data.count) .. " pending suggestions",subtitle="Review on the owning Mac"}
+  else
+    local title, subtitle = share_summary(data)
+    items[1] = {id="status",title=title,subtitle=subtitle}
+  end
+  if #items == 0 then items[1] = {id="empty",title="No recent facts or pending handoffs"} end
+  rex.ui.pick({title="AideMemo · " .. ctx.server .. " · Read only",items=items})
+  return {ok=true,remote=true}
+end
+
+local function pane_action(spec)
+  local run = spec.run
+  spec.run = function(ctx,args)
+    ctx = ctx or {}
+    if ctx.server ~= nil and ctx.server ~= "" then return remote_view(spec.name,ctx,args) end
+    local interactive = (ctx.origin == "palette" or ctx.origin == "key") and not (args and args.json)
+    local pane = resolve_pane(ctx,interactive)
+    if not pane then return {cancelled=true} end
+    return run(pane,args)
+  end
+  rex.action(spec)
 end
 
 local function run_aidememo(argv, ctx)
   local cmd = { M.binary or "aidememo" }
   for i = 1, #argv do cmd[#cmd + 1] = argv[i] end
-  local opts = { env = { AIDEMEMO_REX_BIN = M.rex_binary } }
-  local cwd = resolve_block_cwd(ctx)
-  if cwd then opts.cwd = cwd end
-  if ctx and ctx.block_id then opts.env.REX_BLOCK = tostring(ctx.block_id) end
+  local opts = {cwd=ctx.cwd, env={AIDEMEMO_REX_BIN=M.rex_binary, REX_BLOCK=ctx.block_id}}
   local res, err = rex.exec(cmd, opts)
   if not res then error("failed to run aidememo: " .. tostring(err), 0) end
   if not res.ok then
@@ -75,22 +221,18 @@ local function run_aidememo(argv, ctx)
   return res.stdout
 end
 
-local function new_window(layout)
-  local win, err = rex.session.new_window({ layout = layout })
+local function new_window(ctx, layout)
+  local win, err = rex.session.new_window({ session_id=ctx.session_id, layout=layout })
   if err ~= nil then error(err, 0) end
   return win
 end
 
-local function open_command_window(cmd, cwd, keep_open)
+local function open_command_window(cmd, ctx, keep_open)
   if cmd[1] == "aidememo" and M.binary then cmd[1] = M.binary end
   local options = { command = cmd }
-  if cwd then options.cwd = cwd end
+  options.cwd = ctx.cwd
   if keep_open ~= false then options.exit = { on_completion = false } end
-  return new_window(rex.layout.block({ flavor = SHELL_FLAVOR, options = options }))
-end
-
-local function empty_pick(title, msg, subtitle)
-  rex.ui.pick({ title = title, items = { { id = "_empty", title = msg, subtitle = subtitle } } })
+  return new_window(ctx, rex.layout.block({ flavor = SHELL_FLAVOR, options = options }))
 end
 
 local function prompt_if_empty(value, opts)
@@ -103,7 +245,7 @@ local function prompt_if_empty(value, opts)
   return text, nil
 end
 
-rex.action({
+pane_action({
   name = "aidememo_search",
   title = "AideMemo: Search Memory…",
   description = "Search AideMemo facts and open the selected fact",
@@ -121,9 +263,10 @@ rex.action({
       empty_pick('AideMemo: No hits for "' .. query .. '"', "No matching facts found", "Try broader keywords or add a fact with AideMemo: Remember Fact…")
       return { query = query, count = 0 }
     end
-    local items = {}
+    local items, sources = {}, {}
     for i = 1, #hits do
       local h = hits[i]
+      sources[tostring(h.fact_id)] = trim(h.source_id)
       local entities = (type(h.entity_names) == "table" and #h.entity_names > 0) and (" | " .. table.concat(h.entity_names, ", ")) or ""
       items[#items + 1] = {
         id = tostring(h.fact_id or i),
@@ -134,7 +277,12 @@ rex.action({
     end
     local chosen, why = rex.ui.pick({ title = "AideMemo Hits (" .. tostring(#hits) .. ")", placeholder = "Select a fact to inspect…", items = items })
     if not chosen or chosen == "_empty" then return { query = query, count = #hits, cancelled = true, reason = why } end
-    local win = open_command_window({ "aidememo", "fact", "get", chosen }, resolve_block_cwd(ctx), true)
+    local cmd = {"aidememo", "fact", "get", chosen}
+    if sources[chosen] and sources[chosen] ~= "" then
+      cmd[#cmd+1] = "--source-id"
+      cmd[#cmd+1] = sources[chosen]
+    end
+    local win = open_command_window(cmd, ctx, true)
     return { fact_id = chosen, window_id = win and win.window_id }
   end,
 })
@@ -150,7 +298,7 @@ local function selected_project(data, source)
   return false
 end
 
-rex.action({
+pane_action({
   name = "aidememo_remember",
   title = "AideMemo: Remember Fact…",
   description = "Record a durable fact into AideMemo",
@@ -210,7 +358,7 @@ rex.action({
   end,
 })
 
-rex.action({
+pane_action({
   name = "aidememo_handoff_board",
   title = "AideMemo: Handoff Board…",
   description = "Browse active and returned handoffs and open one in a new tab",
@@ -240,12 +388,38 @@ rex.action({
     end
     local chosen, why = rex.ui.pick({ title = title, placeholder = "Select a handoff to inspect…", items = items })
     if not chosen or chosen == "_empty" then return { count = #assignments, cancelled = true, reason = why } end
-    local win = open_command_window({ "aidememo", "handoff", "show", chosen }, resolve_block_cwd(ctx), true)
+    local win = open_command_window({ "aidememo", "handoff", "show", chosen }, ctx, true)
     return { handoff_id = chosen, window_id = win and win.window_id }
   end,
 })
 
-rex.action({
+-- A new tab has a new Rex namespace. Resolve the canvas in the original pane.
+local function canvas_command(ctx, session, choose)
+  local data = decode_json(run_aidememo({"--json","rex","memory","context"},ctx))
+  local scope = data.scope or {}
+  if session == "" then session = trim(scope.session_id) end
+  if session == "" and choose then
+    local sessions = decode_json(run_aidememo({"--json","session","list"},ctx))
+    local items = {}
+    for _, saved in ipairs(sessions) do
+      items[#items+1] = {id=saved.name,title=saved.name,subtitle=tostring(saved.fact_count) .. " facts"}
+    end
+    if #items == 0 then
+      empty_pick("AideMemo: Session Canvas", "No tracked session in this scope", "Run aidememo session new TOPIC first")
+      return
+    end
+    session = rex.ui.pick({title="AideMemo: Choose a tracked session",items=items})
+  end
+  if not session or session == "" then return end
+  local cmd = {M.binary or "aidememo", "session", "canvas", session}
+  if trim(scope.read_source_id) ~= "" then
+    cmd[#cmd+1] = "--source-id"
+    cmd[#cmd+1] = scope.read_source_id
+  end
+  return cmd
+end
+
+pane_action({
   name = "aidememo_session_canvas",
   title = "AideMemo: Open Session Canvas",
   description = "Open a new tab running `aidememo session canvas`",
@@ -253,15 +427,14 @@ rex.action({
   keywords = "aidememo session canvas graph mermaid",
   args = { session = "string?" },
   run = function(ctx, args)
-    local cmd = { "aidememo", "session", "canvas" }
-    local session = trim(args and args.session)
-    if session ~= "" then cmd[#cmd + 1] = session end
-    local win = open_command_window(cmd, resolve_block_cwd(ctx), true)
+    local cmd = canvas_command(ctx, trim(args and args.session), true)
+    if not cmd then return {cancelled=true} end
+    local win = open_command_window(cmd, ctx, true)
     return { window_id = win and win.window_id }
   end,
 })
 
-rex.action({
+pane_action({
   name = "aidememo_workspace",
   title = "AideMemo: Agent + Memory Split",
   description = "Open a 65/35 horizontal split with a shell on the left and AideMemo memory on the right",
@@ -269,13 +442,14 @@ rex.action({
   keywords = "aidememo workspace split layout canvas board",
   args = { ratio = "number?" },
   run = function(ctx, args)
-    local cwd = resolve_block_cwd(ctx)
+    local cwd = ctx.cwd
     local right_opts = {
-      command = { "sh", "-lc", 'if [ -n "${AIDEMEMO_SESSION_ID:-}" ]; then aidememo session canvas; else aidememo handoff board --include-completed; fi' },
+      command = canvas_command(ctx, "", false)
+        or {M.binary or "aidememo", "handoff", "board", "--include-completed"},
       exit = { on_completion = false },
       cwd = cwd,
     }
-    local win = new_window(rex.layout.horizontal(
+    local win = new_window(ctx, rex.layout.horizontal(
       (args and args.ratio) or 0.65,
       rex.layout.block({ flavor = SHELL_FLAVOR, options = cwd and { cwd = cwd } or {} }),
       rex.layout.block({ flavor = SHELL_FLAVOR, options = right_opts })
@@ -284,7 +458,7 @@ rex.action({
   end,
 })
 
-rex.action({
+pane_action({
   name = "aidememo_tab_link",
   title = "AideMemo: Link / Unlink Tab…",
   description = "Link another Rex Tab's memory scope or unlink existing Tab links",
@@ -327,10 +501,10 @@ rex.action({
   end,
 })
 
-rex.action({
+pane_action({
   name = "aidememo_hosts",
   title = "AideMemo: Rex Hosts & Cluster…",
-  description = "Inspect Rex cluster role, hosts, tabs, or sync from Primary",
+  description = "Inspect Rex cluster role, hosts, tabs, or sync all sources both ways",
   category = "AideMemo",
   keywords = "aidememo rex hosts cluster primary client sync tabs",
   run = function(ctx, _args)
@@ -366,45 +540,20 @@ rex.action({
       if consent ~= "full" then return {cancelled=true} end
       return { ok = true, synced = decode_json(run_aidememo({ "--json", "rex", "sync" }, ctx)) }
     elseif chosen == "_probe" then
-      local win = open_command_window({ "aidememo", "rex", "hosts", "--probe" }, resolve_block_cwd(ctx), true)
+      local win = open_command_window({ "aidememo", "rex", "hosts", "--probe" }, ctx, true)
       return { window_id = win and win.window_id }
     elseif chosen == "_sessions" then
-      local win = open_command_window({ "aidememo", "rex", "sessions" }, resolve_block_cwd(ctx), true)
+      local win = open_command_window({ "aidememo", "rex", "sessions" }, ctx, true)
       return { window_id = win and win.window_id }
     elseif chosen == "_tabs" then
-      local win = open_command_window({ "aidememo", "rex", "tabs" }, resolve_block_cwd(ctx), true)
+      local win = open_command_window({ "aidememo", "rex", "tabs" }, ctx, true)
       return { window_id = win and win.window_id }
     end
     return { selected = chosen, role = data.role }
   end,
 })
 
--- Keep all approvals tied to the selected pane. JSON queries never show a
--- picker or change state, even if the terminal is currently running a tool.
-local function require_local_pane(ctx)
-  if not ctx or not ctx.block_id or ctx.server ~= nil or not resolve_block_cwd(ctx) then
-    error("Choose a local terminal with a known working directory", 0)
-  end
-end
-
-local function share_summary(data)
-  if not data.configured then return "Local only", "Project sharing is not configured" end
-  local when = type(data.age_seconds) == "number" and
-    ("Last exchange " .. tostring(data.age_seconds) .. "s ago") or "Waiting for first exchange"
-  local state = "Local only"
-  if data.paused then state = "Sharing paused"
-  elseif data.selected then
-    if not data.running then state = "Sharing service stopped"
-    elseif not data.recent_exchange then state = "Waiting for peer"
-    elseif not data.matched then state = "Local only · peer has not selected this project"
-    else state = "Shared · " .. data.current_project end
-  end
-  local scope = type(data.current_project) == "string" and data.current_project or "unscoped"
-  return state, scope .. " · " .. data.role .. " · " .. when
-end
-
 local function share_picker(ctx, args)
-  require_local_pane(ctx)
   local data = share_info(ctx)
   if args and args.json then return data end
   if not data.configured then
@@ -448,7 +597,7 @@ local function share_picker(ctx, args)
   return data
 end
 
-rex.action({
+pane_action({
   name="aidememo_project_share", title="AideMemo: Project Sharing…",
   description="Check the current project's peer connection, pause or resume sharing",
   category="AideMemo", keywords="aidememo project sync share primary client offline",
@@ -456,7 +605,6 @@ rex.action({
 })
 
 local function review_picker(ctx, args)
-  require_local_pane(ctx)
   local pending = decode_json(run_aidememo({"--json","rex","memory","pending"},ctx))
   if args and args.json then return {count=#pending} end
   if #pending == 0 then
@@ -490,14 +638,14 @@ local function review_picker(ctx, args)
   return result
 end
 
-rex.action({
+pane_action({
   name="aidememo_review_memory", title="AideMemo: Review Memory…",
   description="Approve or discard suggestions for this pane",
   category="AideMemo", keywords="aidememo review pending save approve", args={json="boolean?"}, run=review_picker,
 })
 
 -- Read the actual pane context even when an agent has no MCP or startup hook.
-rex.action({
+pane_action({
   name = "aidememo_pane_context",
   title = "AideMemo: View Pane Memory",
   description = "Show scoped memory and pending handoffs without typing into the pane",
@@ -505,7 +653,6 @@ rex.action({
   keywords = "aidememo context memory pane",
   args = { json = "boolean?" },
   run = function(ctx, args)
-    require_local_pane(ctx)
     local data = decode_json(run_aidememo({ "--json", "rex", "memory", "context" }, ctx))
     if args and args.json then return data end
     local items = {}
@@ -529,23 +676,21 @@ rex.action({
     if available and #pending > 0 then
       items[#items+1] = {id="_review",title="Review pending suggestions (" .. #pending .. ")"}
     end
-    local pick = rex.ui.pick({title="AideMemo: " .. (data.scope.read_source_id or "Pane Memory"), items=items})
+    local scope = trim(data.scope and data.scope.read_source_id)
+    local pick = rex.ui.pick({title="AideMemo: " .. (scope ~= "" and scope or "Pane Memory"), items=items})
     if pick == "_share" then return share_picker(ctx) end
     if pick == "_review" then return review_picker(ctx) end
     return {ok=true, cache_hit=data.memory_cache_hit}
   end,
 })
 
-rex.action({
+pane_action({
   name = "aidememo_prime_pane",
   title = "AideMemo: Prime Current Agent Pane",
   description = "Send a one-line prompt to the active agent pane so it loads AideMemo tab scope and pending handoffs",
   category = "AideMemo",
   keywords = "aidememo prime bootstrap agent pane session-start context",
   run = function(ctx, _args)
-    if not ctx or not ctx.block_id then
-      error("aidememo_prime_pane requires an active Rex terminal block", 0)
-    end
     local msg = "Run `aidememo rex session-start` (or call `aidememo_context` and `aidememo_handoff_inbox`) to load this Rex tab's AideMemo memory scope and pending handoffs."
     run_aidememo({ "rex", "wake", "--block", tostring(ctx.block_id), "--message", msg }, ctx)
     return { ok = true, block_id = tostring(ctx.block_id) }

@@ -75,12 +75,19 @@ rex actions
 
 ## Actions
 
+The palette uses the invoking pane. If Rex omits its identity, choose a
+terminal from the list by session, agent, directory and block suffix.
+Remote views on configured peers show previews, sharing status and pending
+counts only. Run changes on the machine that owns the terminal.
+Run `python3 scripts/test-rex-palette.py` from the repository root with Rex
+or Lua installed to exercise all actions without opening windows or writing facts.
+
 | Action name | Palette title | What it does |
 |---|---|---|
 | `aidememo_search` | `AideMemo: Search Memory…` | Prompts for a query, runs `aidememo --json search <q> -l 15`, opens the picked fact. |
 | `aidememo_remember` | `AideMemo: Remember Fact…` | Picks a fact type (`decision`, `lesson`, `error`, `convention`, `preference`, `note`), prompts for content, runs `aidememo fact add`. |
 | `aidememo_handoff_board` | `AideMemo: Handoff Board…` | Runs `aidememo --json handoff board --include-completed` and opens `aidememo handoff show <id>` on selection. |
-| `aidememo_session_canvas` | `AideMemo: Open Session Canvas` | Opens a kept-open tab running `aidememo session canvas`. |
+| `aidememo_session_canvas` | `AideMemo: Open Session Canvas` | Opens the bound canvas or lets you select a tracked session in scope. |
 | `aidememo_workspace` | `AideMemo: Agent + Memory Split` | Opens a 65/35 horizontal split with a shell on the left and `session canvas` / `handoff board` on the right. |
 | `aidememo_tab_link` | `AideMemo: Link / Unlink Tab…` | Lists Rex Tabs across sessions and runs `aidememo rex link <window_id>` or `aidememo rex unlink --all`. |
 | `aidememo_hosts` | `AideMemo: Rex Hosts & Cluster…` | Inspects Rex cluster role/hosts, confirms a full bidirectional exchange (`aidememo rex sync`), or opens `rex hosts --probe` / `sessions` / `tabs`. |

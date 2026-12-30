@@ -401,7 +401,7 @@ while offline. Unloading the jobs preserves settings and stored facts.
 
 `aidememo rex sync` exchanges the entire store in both directions.
 Project filters and local-only tags above apply only to `rex share`.
-Use the following commands only when both hosts may access all sources.
+Use the following commands only when both hosts may access all sources. Before joining, securely provision the generated token file on the client at the indicated path.
 
 ```bash
 # On the Primary host: starts authenticated mcp-serve and generates ~/.aidememo/primary.token
@@ -431,6 +431,26 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 
 - **Resume trust (`OSC 7577`)**: `~/.config/rex/aidememo.lua` registers `resume.trust.aidememo_watch`, `resume.trust.aidememo_serve`, and `resume.trust.aidememo_pending` so Rex can restore long-running AideMemo processes cleanly. `aidememo` strips `OSC7577_TOKEN` from spawned child processes so child CLIs cannot spoof the parent pane's resume frame.
 
+### Choose the terminal for a palette action
+
+Each action uses the terminal that invoked it. The foreground process can
+identify the project directory even when a full-screen agent has never
+reported a shell path. If Rex omits the target, choose the terminal by
+session, agent, directory and block suffix. Cancel to leave everything
+unchanged. When there is no eligible terminal, open a shell in the project.
+For a noninteractive read from a Rex terminal, target its exact block.
+
+```bash
+rex do -s "$REX_BLOCK" -b "$REX_BLOCK" aidememo_pane_context json=true --json
+```
+
+On a desktop connected to a registered Rex peer, **View Pane Memory**,
+**Project Sharing…** and **Review Memory…** can show the remote previews,
+sharing status and suggestion count. These views are read-only. Use the
+owning machine to approve suggestions or change settings. Both machines
+need the updated plugin. If the peer cannot be resolved the action stops,
+so a remote selection cannot write to the local store.
+
 ### Lua Palette Actions
 
 `~/.config/rex/aidememo.lua` registers eleven Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
@@ -440,7 +460,7 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 | `aidememo_search` | Prompt for a query, run `aidememo search`, and open the selected fact |
 | `aidememo_remember` | Pick a fact type and record a durable fact |
 | `aidememo_handoff_board` | Browse `ready`, `in_progress`, `attention`, and `returned` handoffs |
-| `aidememo_session_canvas` | Open a tab running `aidememo session canvas` |
+| `aidememo_session_canvas` | Open `aidememo session canvas` for the bound session or choose a tracked session in the current scope |
 | `aidememo_workspace` | Open a 65/35 split with a shell on the left and canvas/board on the right |
 | `aidememo_tab_link` | Link another Rex Tab or unlink existing Tab links |
 | `aidememo_hosts` | Inspect cluster role, probe `rex hosts`, or run `rex sync` |
