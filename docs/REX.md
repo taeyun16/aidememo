@@ -101,8 +101,8 @@ To save a summary for review, pass a short message or pipe up to 8192
 bytes on stdin. The configured write privacy policy runs before queuing.
 Suggestions are stored locally in a private directory under
 `~/.aidememo/rex-memory`. Only the same store and primary source may
-review them. Approval uses the original actor ID when provided. Nothing
-is saved automatically on process exit.
+review them. Approval uses the original actor ID when provided. Automatic
+suggestions are disabled by default.
 
 ```bash
 printf '%s\n' 'Lesson: check the migration before deploying.' | aidememo rex memory suggest --type lesson
@@ -111,6 +111,41 @@ aidememo rex memory approve ID
 # To reject a different suggestion
 aidememo rex memory discard ID
 ```
+
+### Reviewed Stop hooks and local inbox profiles
+
+On Unix, use an installed binary and preview the profile change first.
+The hook pins the executable and selected store. It applies to local Rex
+panes using this agent profile. Leave it disabled on profiles where final
+answers must stay private to the conversation. Use the same binary and
+store to remove it. Existing hooks are preserved.
+
+```bash
+aidememo rex memory hook --agent codex --print
+aidememo rex memory hook --agent codex
+# Alternatively choose --agent claude
+aidememo rex memory pending
+aidememo rex memory approve ID
+aidememo rex memory hook --agent codex --remove
+```
+
+The command reads only the Stop event on stdin. It never follows transcript
+paths. Clients that omit `last_assistant_message` produce no candidates.
+Use a single line starting with `Decision:`, `Lesson:`, or `Error:` in the
+final answer for durable findings. Korean labels `결정`, `교훈`, and `오류`
+work too. Fenced examples, known credential prefixes and duplicate pending
+summaries in the same store and source are skipped. The input limit is 64 KiB.
+At most three candidates of up to 1024 bytes each are queued per event,
+with a cap of 50 pending items per scope for automatic capture.
+The configured privacy filter still applies. Review each candidate before
+approval. The hook does not replay failed MCP calls.
+
+For local Rex stdio, the MCP installer sets `AIDEMEMO_INBOX_ACTOR` for
+standard profiles such as `~/.codex2` and `~/.claude` when no writer alias is
+configured. These resolve to `codex2` and `claude`. Reinstall the MCP entry
+to pick up this setting. The hint applies only to scoped list and outbox
+reads. An explicit actor or `AIDEMEMO_ACTOR_ID` takes precedence. Use
+`--actor-id` for custom profiles and to perform handoff transitions.
 
 ## 3. 4-Tier Topology (`Host -> Session -> Tab -> Pane`)
 

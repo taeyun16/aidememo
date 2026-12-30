@@ -1,5 +1,5 @@
 //! Private, scoped review queue. No terminal capture or implicit commits.
-use super::{MemorySub, directory, env_nonempty, topology};
+use super::{MemorySub, capture, directory, env_nonempty, topology};
 use aidememo_core::{
     AideMemo, Config, FactInput, FactType, privacy::screen_fact_content, time::current_epoch_ms,
     types::primary_write_source_id,
@@ -25,6 +25,16 @@ struct Suggestion {
 }
 
 pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value> {
+    let capturing = matches!(sub, MemorySub::Capture);
+    if capturing
+        && (env_nonempty("REX_BLOCK").is_none()
+            || env_nonempty("REX_HOST").is_some()
+            || config.rex.role != "local"
+            || env_nonempty("AIDEMEMO_PRIMARY_URL").is_some()
+            || topology::is_rex_disabled())
+    {
+        return Ok(json!({"queued":0}));
+    }
     ensure!(
         !topology::is_rex_disabled() && store.is_file(),
         "an existing local memory store is required"
@@ -42,11 +52,66 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
         .truncate(false)
         .write(true)
         .open(dir.join("review.lock"))?;
-    // Suggestions publish atomically. Serialize review operations, never stdin.
+    let belongs = |s: &Suggestion| s.store == store && s.source_id == source;
+    let pending = || -> Result<Vec<Suggestion>> {
+        let mut items = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "suggestion") {
+                let item: Suggestion = serde_json::from_slice(&fs::read(path)?)?;
+                if belongs(&item) {
+                    items.push(item);
+                }
+            }
+        }
+        items.sort_by_key(|item| item.id);
+        Ok(items)
+    };
+    let publish = |fact_type, summary| -> Result<ulid::Ulid> {
+        let id = ulid::Ulid::new();
+        let item = Suggestion {
+            id,
+            store: store.to_owned(),
+            source_id: source.clone(),
+            actor_id: env_nonempty("AIDEMEMO_ACTOR_ID"),
+            created_at: current_epoch_ms(),
+            fact_type,
+            summary,
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        tmp.write_all(&serde_json::to_vec(&item)?)?;
+        tmp.persist_noclobber(dir.join(format!("{id}.suggestion")))?;
+        Ok(id)
+    };
+    // Never hold the review lock while waiting for stdin or a privacy provider.
+    if capturing {
+        let mut candidates = Vec::new();
+        for (kind, text) in capture::candidates()? {
+            let summary = screen_fact_content(text, &config.privacy)?;
+            if !summary.trim().is_empty() && !candidates.iter().any(|(_, s)| s == &summary) {
+                candidates.push((kind, summary));
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(json!({"queued":0}));
+        }
+        lock.lock()?;
+        let items = pending()?;
+        let mut queued = 0;
+        for (kind, summary) in candidates {
+            if items.len() + queued >= 50 {
+                break;
+            }
+            if !items.iter().any(|s| s.summary == summary) {
+                publish(kind, summary)?;
+                queued += 1;
+            }
+        }
+        return Ok(json!({"queued":queued}));
+    }
     if !matches!(sub, MemorySub::Suggest { .. }) {
         lock.lock()?;
     }
-    let belongs = |s: &Suggestion| s.store == store && s.source_id == source;
     match sub {
         MemorySub::Suggest { fact_type, summary } => {
             let mut summary = match summary {
@@ -72,35 +137,11 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                 .map(FactType::parse)
                 .unwrap_or_else(|| aidememo_core::extract::infer_fact_type(&summary));
             ensure!(!matches!(kind, FactType::Unknown), "unknown fact type");
-            let id = ulid::Ulid::new();
-            let item = Suggestion {
-                id,
-                store: store.to_owned(),
-                source_id: source.clone(),
-                actor_id: env_nonempty("AIDEMEMO_ACTOR_ID"),
-                created_at: current_epoch_ms(),
-                fact_type: kind,
-                summary,
-            };
-            let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-            tmp.write_all(&serde_json::to_vec(&item)?)?;
-            tmp.persist_noclobber(dir.join(format!("{id}.suggestion")))?;
+            lock.lock()?;
+            let id = publish(kind, summary)?;
             Ok(json!({"id":id.to_string(),"source_id":source,"pending":true}))
         }
-        MemorySub::Pending => {
-            let mut items = Vec::new();
-            for entry in fs::read_dir(dir)? {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "suggestion") {
-                    let item: Suggestion = serde_json::from_slice(&fs::read(path)?)?;
-                    if belongs(&item) {
-                        items.push(item);
-                    }
-                }
-            }
-            items.sort_by_key(|item| item.id);
-            Ok(json!(items))
-        }
+        MemorySub::Pending => Ok(json!(pending()?)),
         MemorySub::Approve { ref id } | MemorySub::Discard { ref id } => {
             let id = id.parse::<ulid::Ulid>()?;
             let path = dir.join(format!("{id}.suggestion"));

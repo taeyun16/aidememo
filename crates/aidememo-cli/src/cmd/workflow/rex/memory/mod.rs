@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::path::Path;
 
 #[cfg(unix)]
+mod capture;
+#[cfg(unix)]
 mod review;
 #[cfg(unix)]
 mod watcher;
@@ -28,6 +30,19 @@ pub enum MemorySub {
     /// Read the current pane's context, with live fallback
     #[bpaf(command("context"))]
     Context,
+    /// Queue labeled lines from a local Stop hook on stdin for review
+    #[bpaf(command("capture"))]
+    Capture,
+    /// Opt in to reviewed Stop suggestions for a Codex or Claude profile
+    #[bpaf(command("hook"))]
+    Hook {
+        #[bpaf(long("agent"), argument("AGENT"))]
+        agent: String,
+        #[bpaf(long("remove"), switch)]
+        remove: bool,
+        #[bpaf(long("print"), switch)]
+        print: bool,
+    },
     /// Queue an explicit summary for review, reading stdin when omitted
     #[bpaf(command("suggest"))]
     Suggest {
@@ -110,6 +125,11 @@ pub(super) fn run(
     {
         let store = normalize_store_path(store);
         let data = match sub {
+            MemorySub::Hook {
+                agent,
+                remove,
+                print,
+            } => capture::hook(&agent, &store, remove, print).map_err(error)?,
             MemorySub::Start => start(&store)?,
             MemorySub::Status | MemorySub::Stop => {
                 watcher::control(&store, matches!(sub, MemorySub::Stop)).map_err(error)?

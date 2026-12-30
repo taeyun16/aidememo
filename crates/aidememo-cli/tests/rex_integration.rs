@@ -2387,3 +2387,94 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
     let batch = mcp_stdio_batch(home, &cfg, &store, &envs, &[read]);
     assert_eq!(result(&batch[0])["actor_id"], "configured");
 }
+
+#[cfg(unix)]
+#[test]
+fn local_stop_hook_preserves_other_hooks_and_only_queues_scoped_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let store = home.join("a b'c.sqlite");
+    let cfg = home.join("config.toml");
+    let rex = write_executable(
+        home,
+        "rex",
+        r#"#!/bin/sh
+echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
+"#,
+    );
+    let base = || {
+        let mut cmd = base_cmd(home, &cfg, &store);
+        cmd.env("REX_BLOCK", "b")
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("AIDEMEMO_SOURCE_ID", "local")
+            .current_dir(home)
+            .arg("--json");
+        cmd
+    };
+    let run = |args: &[&str]| {
+        let out = base().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    run(&["stats"]);
+    let profile = home.join(".codex/hooks.json");
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let initial = serde_json::json!({"hooks":{"Stop":[{"hooks":[{"command":"keep"}]}]},"other":1});
+    fs::write(&profile, initial.to_string()).unwrap();
+    let hook = ["rex", "memory", "hook", "--agent", "codex"];
+    assert_eq!(
+        run(&[&hook[..], &["--print"]].concat())["would_change"],
+        true
+    );
+    assert_eq!(fs::read_to_string(&profile).unwrap(), initial.to_string());
+    let command = run(&hook)["command"].as_str().unwrap().to_owned();
+    assert_eq!(run(&hook)["changed"], false);
+    let conflict = base_cmd(home, &cfg, &home.join("other.sqlite"))
+        .args(hook)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("another memory capture hook"));
+    let event = serde_json::json!({
+        "hook_event_name":"Stop","cwd":home,"source_id":"foreign","transcript_path":"ignored",
+        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n- 교훈: 검증을 먼저 진행합니다.\nDecision: Keep UTC\nError: detect retries\nDecision: fourth"
+    });
+    for _ in 0..2 {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &command])
+            .current_dir(home)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("REX_BLOCK", "b")
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("AIDEMEMO_SOURCE_ID", "local")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{event}").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    let pending = run(&["rex", "memory", "pending"]);
+    let items = pending.as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|s| s["source_id"] == "local"));
+    assert!(
+        items
+            .iter()
+            .any(|s| s["fact_type"] == "lesson" && s["summary"] == "검증을 먼저 진행합니다.")
+    );
+    assert!(!pending.to_string().contains("sk-proj-"));
+    assert!(!pending.to_string().contains("example"));
+    assert_eq!(run(&["stats"])["fact_count"], 0);
+    run(&["rex", "memory", "approve", items[0]["id"].as_str().unwrap()]);
+    assert_eq!(run(&["stats"])["fact_count"], 1);
+    assert_eq!(run(&[&hook[..], &["--remove"]].concat())["changed"], true);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(profile).unwrap()).unwrap(),
+        initial
+    );
+}
