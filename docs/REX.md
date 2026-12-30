@@ -56,7 +56,9 @@ For interactive agent panes that were already open before running setup, reconne
 ### Local pane memory on Unix
 
 Run `aidememo rex setup --memory` for initial setup. On a configured host, use
-`aidememo rex memory start` to leave existing agent settings untouched.
+`aidememo rex memory start` to leave existing agent settings untouched. To
+upgrade the bundled palette on such a host, review local Lua customizations
+before using `aidememo rex setup --memory --no-agents --force`.
 
 ```bash
 aidememo rex setup --memory --no-agents --print
@@ -74,6 +76,7 @@ stream triggers a reconnect. Use `aidememo rex memory run` for foreground
 diagnostics or a per-user service manager. Background start does not install
 a login service. Restart it after reboot or a binary upgrade.
 
+Use **AideMemo: View Pane Memory** in the Rex palette for any terminal.
 Codex and Claude can use their existing trusted SessionStart hooks. Other
 agents can run `aidememo rex memory context` from the pane. The observer
 does not send unsolicited model prompts or replace MCP tools.
@@ -293,9 +296,9 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 
 - **Resume trust (`OSC 7577`)**: `~/.config/rex/aidememo.lua` registers `resume.trust.aidememo_watch`, `resume.trust.aidememo_serve`, and `resume.trust.aidememo_pending` so Rex can restore long-running AideMemo processes cleanly. `aidememo` strips `OSC7577_TOKEN` from spawned child processes so child CLIs cannot spoof the parent pane's resume frame.
 
-### 8 Lua Palette Actions
+### Lua Palette Actions
 
-`~/.config/rex/aidememo.lua` registers eight Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
+`~/.config/rex/aidememo.lua` registers nine Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
 
 | Action name | Purpose |
 |---|---|
@@ -306,6 +309,7 @@ From MCP, agents call `aidememo_handoff_inbox` with `action: "topology"` or `act
 | `aidememo_workspace` | Open a 65/35 split with a shell on the left and canvas/board on the right |
 | `aidememo_tab_link` | Link another Rex Tab or unlink existing Tab links |
 | `aidememo_hosts` | Inspect cluster role, probe `rex hosts`, or run `rex sync` |
+| `aidememo_pane_context` | View recent memory and pending handoffs in the current pane |
 | `aidememo_prime_pane` | Send a one-line context-loading prompt to the active agent pane |
 
 ### Diagnostics

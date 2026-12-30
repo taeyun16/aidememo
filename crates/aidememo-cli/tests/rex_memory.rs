@@ -158,6 +158,12 @@ fn scoped_review_and_setup_preview() {
     let f = Fixture::new();
     let preview = f.json(&["rex", "setup", "--no-agents", "--memory", "--print"]);
     assert_eq!(preview["would_start_memory"], true);
+    let init = preview["init_block"].as_str().unwrap();
+    assert!(init.contains("aidememo.binary = "));
+    assert!(init.contains(&format!(
+        "aidememo.rex_binary = {}",
+        serde_json::to_string(&f.rex).unwrap()
+    )));
     assert!(!f.home.join(".config/rex/init.lua").exists());
     let item = f.json(&["rex", "memory", "suggest", "--type", "decision", "choose x"]);
     let id = item["id"].as_str().unwrap();

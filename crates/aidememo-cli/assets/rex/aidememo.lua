@@ -46,7 +46,12 @@ end
 
 local function resolve_block_cwd(ctx)
   if not ctx or not ctx.block_id or ctx.server ~= nil then return nil end
-  local ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "pwd", { block_id = ctx.block_id })
+  -- A full-screen agent may never emit a shell pwd notification.
+  local params = { block_id = ctx.block_id, session_id = ctx.session_id }
+  local ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "process", params)
+  local fg = ok and res and res.foreground
+  if fg and type(fg.cwd) == "string" and fg.cwd:sub(1, 1) == "/" then return fg.cwd end
+  ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "pwd", params)
   if not ok or type(res) ~= "table" or type(res.pwd) ~= "string" then return nil end
   local path = string.match(res.pwd, "^file://[^/]*(/.*)$")
   if not path then return nil end
@@ -54,12 +59,12 @@ local function resolve_block_cwd(ctx)
 end
 
 local function run_aidememo(argv, ctx)
-  local cmd = { "aidememo" }
+  local cmd = { M.binary or "aidememo" }
   for i = 1, #argv do cmd[#cmd + 1] = argv[i] end
-  local opts = {}
+  local opts = { env = { AIDEMEMO_REX_BIN = M.rex_binary } }
   local cwd = resolve_block_cwd(ctx)
   if cwd then opts.cwd = cwd end
-  if ctx and ctx.block_id then opts.env = { REX_BLOCK = tostring(ctx.block_id) } end
+  if ctx and ctx.block_id then opts.env.REX_BLOCK = tostring(ctx.block_id) end
   local res, err = rex.exec(cmd, opts)
   if not res then error("failed to run aidememo: " .. tostring(err), 0) end
   if not res.ok then
@@ -77,6 +82,7 @@ local function new_window(layout)
 end
 
 local function open_command_window(cmd, cwd, keep_open)
+  if cmd[1] == "aidememo" and M.binary then cmd[1] = M.binary end
   local options = { command = cmd }
   if cwd then options.cwd = cwd end
   if keep_open ~= false then options.exit = { on_completion = false } end
@@ -331,6 +337,35 @@ rex.action({
   end,
 })
 
+-- Read the actual pane context even when an agent has no MCP or startup hook.
+rex.action({
+  name = "aidememo_pane_context",
+  title = "AideMemo: View Pane Memory",
+  description = "Show scoped memory and pending handoffs without typing into the pane",
+  category = "AideMemo",
+  keywords = "aidememo context memory pane",
+  args = { json = "boolean?" },
+  run = function(ctx, args)
+    if not ctx or not ctx.block_id or ctx.server ~= nil or not resolve_block_cwd(ctx) then
+      error("Choose a local terminal with a known working directory", 0)
+    end
+    local data = decode_json(run_aidememo({ "--json", "rex", "memory", "context" }, ctx))
+    if args and args.json then return data end
+    local items = {}
+    for _, f in ipairs(data.recent_facts or {}) do
+      items[#items+1] = {id=f.id, title=f.preview, subtitle=f.fact_type}
+    end
+    for _, h in ipairs(data.pending_handoffs or {}) do
+      items[#items+1] = {id=h.handoff_id, title=h.focus, subtitle="Handoff to " .. h.to_actor}
+    end
+    if #items == 0 then
+      items[1] = {id="empty", title="No recent facts or pending handoffs"}
+    end
+    rex.ui.pick({title="AideMemo: " .. (data.scope.read_source_id or "Pane Memory"), items=items})
+    return {ok=true, cache_hit=data.memory_cache_hit}
+  end,
+})
+
 rex.action({
   name = "aidememo_prime_pane",
   title = "AideMemo: Prime Current Agent Pane",
@@ -342,11 +377,7 @@ rex.action({
       error("aidememo_prime_pane requires an active Rex terminal block", 0)
     end
     local msg = "Run `aidememo rex session-start` (or call `aidememo_context` and `aidememo_handoff_inbox`) to load this Rex tab's AideMemo memory scope and pending handoffs."
-    local res, err = rex.exec({ "aidememo", "rex", "wake", "--block", tostring(ctx.block_id), "--message", msg }, {
-      env = { REX_BLOCK = tostring(ctx.block_id) },
-    })
-    if not res then error("failed to prime pane: " .. tostring(err), 0) end
-    if not res.ok then error("aidememo rex wake exited " .. tostring(res.code) .. ": " .. trim(res.stderr), 0) end
+    run_aidememo({ "rex", "wake", "--block", tostring(ctx.block_id), "--message", msg }, ctx)
     return { ok = true, block_id = tostring(ctx.block_id) }
   end,
 })

@@ -18,8 +18,9 @@ For the architecture and full multi-agent workflow guides, see
 
 | File | Purpose |
 |---|---|
-| `aidememo.lua` | Rex config module (`require("aidememo")`): resume trust rules + 8 palette actions. |
+| `aidememo.lua` | Rex config module (`require("aidememo")`): resume trust rules + 9 palette actions. |
 | `aidememo-events.lua` | `rex do` event script: watches `terminal.program_status_changed` and `terminal.child_exited` across sessions. |
+| `aidememo-memory.lua` | Embedded observer used by `aidememo rex memory start` for local pane metadata. |
 
 ## Install
 
@@ -32,7 +33,13 @@ host-shared SQLite store (`~/.aidememo/store.sqlite` with
 aidememo rex setup --force
 ```
 
-Or link/copy both Lua files manually into your Rex configuration directory
+Add `--memory` to start the local observer. The installer sets absolute
+executable paths in the managed block of `init.lua` so **View Pane Memory**
+works when the GUI has a different PATH. For a manual installation, set
+`binary` and `rex_binary` on the table returned by `require("aidememo")`
+if needed. The observer script is embedded in the CLI.
+
+Alternatively, link the two configuration files into your Rex configuration directory
 (`~/.config/rex`, or `$XDG_CONFIG_HOME/rex`):
 
 ```bash
@@ -54,6 +61,7 @@ rex.bind("alt+m > c", "aidememo_session_canvas")
 rex.bind("alt+m > w", "aidememo_workspace")
 rex.bind("alt+m > l", "aidememo_tab_link")
 rex.bind("alt+m > h", "aidememo_hosts")
+rex.bind("alt+m > v", "aidememo_pane_context")
 rex.bind("alt+m > p", "aidememo_prime_pane")
 ```
 
@@ -76,6 +84,7 @@ rex actions
 | `aidememo_workspace` | `AideMemo: Agent + Memory Split` | Opens a 65/35 horizontal split with a shell on the left and `session canvas` / `handoff board` on the right. |
 | `aidememo_tab_link` | `AideMemo: Link / Unlink Tab…` | Lists Rex Tabs across sessions and runs `aidememo rex link <window_id>` or `aidememo rex unlink --all`. |
 | `aidememo_hosts` | `AideMemo: Rex Hosts & Cluster…` | Inspects Rex cluster role/hosts, syncs from Primary (`aidememo rex sync`), or opens `rex hosts --probe` / `sessions` / `tabs`. |
+| `aidememo_pane_context` | `AideMemo: View Pane Memory` | Shows recent facts and handoffs for the local terminal without sending input. |
 | `aidememo_prime_pane` | `AideMemo: Prime Current Agent Pane` | Runs `aidememo rex wake` on the active block to prime an already-open agent pane with tab scope and pending handoffs. |
 
 ## Event Listener (OSC 7501 + Child Exit)
