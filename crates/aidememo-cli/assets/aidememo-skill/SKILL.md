@@ -17,7 +17,7 @@ metadata:
 # AideMemo (`aidememo`)
 
 Structured local wiki: single-engine SQLite WAL store, BM25 + semantic vectors,
-and entity graph. All operations are offline and private.
+and entity graph. Storage is local by default. Configured remote services and sync can send data off this machine.
 
 ## Quick reference
 
@@ -248,12 +248,19 @@ train`) and live ranking nudges toward facts you confirmed were useful.
 
 ## Rex Terminal Auto-Scoping & Handoff
 
-Inside a Rex terminal pane (`$REX_BLOCK` is set), `aidememo` CLI and MCP
-automatically scope writes to the active Tab (`rex-tab:<window_id>`) using the
-host store configured by `aidememo rex setup` (`~/.aidememo/store.sqlite`) — no
-extra `--store` or `--source-id` flags are needed:
+Inside Rex (`$REX_BLOCK`), a registered workspace or worktree on the same
+store can supply the project source. Explicit sources and bound sessions
+take precedence. The default fallback is `rex-tab:<window_id>`.
+Use the following commands to inspect the active scope. On Unix, check
+`aidememo rex share status` for project sharing even when `rex.role` is local.
+Use `aidememo rex share sync` on the client for selected projects only.
+`aidememo rex sync` pushes and pulls changes across all sources.
+Review suggestions before saving. Use `aidememo rex memory approve --local-only ID`
+to exclude a new fact from selective sharing.
 
 ```bash
+aidememo rex memory context                   # scoped previews and handoffs
+aidememo rex memory pending                   # suggestions for this write scope
 aidememo rex session-start --agent claude     # inspect current tab scope + pending handoffs
 aidememo rex tabs                             # list tabs across all Rex sessions (work, Future)
 aidememo rex link <tab>                       # share memory symmetrically with another tab

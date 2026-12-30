@@ -54,11 +54,17 @@ aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
 저장소를 `store.lock_retry_ms = 5000`이 적용된 `~/.aidememo/store.sqlite`로
 승격할 수 있습니다.
 
-`aidememo mcp`가 명시적인 `AIDEMEMO_SOURCE_ID`나 도구 `source_id` 없이 Rex
-패인(`REX_BLOCK`) 안에서 실행되면, 쓰기는 자동으로 `rex-tab:<window_id>`에
-고정하고 읽기는 연결된 탭/세션 네임스페이스를 `|`로 합쳐 조회하며, 세션이
-바인딩된 경우 `aidememo_fact_add` / `aidememo_fact_add_many`에 `session_id`를
-자동 연결합니다. `rex.role = "client"` 상태에서 Primary에 연결할 수 있으면
+Rex 패인(`REX_BLOCK`)에서 `aidememo mcp`를 시작하면 명시한 `source_id`나
+`AIDEMEMO_SOURCE_ID`가 우선합니다. 세션 바인딩 또는 탭 연결이 없으면 같은 저장소에서
+경로가 일치하는 가장 깊은 작업 폴더나 워크트리의 프로젝트가 출처가 됩니다.
+기본 쓰기 범위는 `rex-tab:<window_id>`입니다. 연결된 탭의 읽기 범위는 `|`로 합치며,
+세션이 바인딩된 경우 `aidememo_fact_add`와 `aidememo_fact_add_many`에 `session_id`를 연결합니다.
+
+Unix에서 `aidememo mcp --shared enable`로 로컬 모델 워커를 공유할 수 있습니다.
+`aidememo rex share status`는 별도로 설정한 두 머신의 프로젝트 교환 상태를 보여 줍니다.
+[운영 안내](OPERATIONS.md)와 [Rex 설정](REX.md)을 참고하세요.
+
+`rex.role = "client"` 상태에서 Primary에 연결할 수 있으면
 stdio `tools/call` 요청(로컬 `topology` 및 `hosts` 조회 제외)은 Primary HTTP
 MCP 엔드포인트로 자동 전달됩니다.
 

@@ -45,7 +45,7 @@ work across panes, accounts, and hosts without copying chat logs.
 |---|---|---|
 | **Execution Plane** | [**Rex**](https://www.superlogical.com/rex) (`>= 1.0.1`) | 4-tier topology (`Host -> Session -> Tab -> Pane`), `OSC 7501` status badges, `OSC 7577` session restore, Lua command palette (`plugins/rex`), and live-pane wakeup (`rex send`). |
 | **Memory + Pointer Plane** | **AideMemo** (`aidememo`) | Embedded SQLite 3.51 WAL store (`aidememo-core`), FTS5 BM25 + JSONB analytics + optional HNSW, temporal validity (`as_of` / `supersede`), and compare-and-swap (CAS) handoff pointers. |
-| **Coding Agents** | Claude Code, Codex, Antigravity, Hermes, pi, Cursor, OpenClaw, OpenCode | Read and write memory via `29 MCP tools` (stdio/HTTP), `aidememo-agent-sdk` (Python), CLI (`47 CLI commands`, `103 CLI subcommands`), or Python/Node native bindings. |
+| **Coding Agents** | Claude Code, Codex, Antigravity, Hermes, pi, Cursor, OpenClaw, OpenCode | Read and write memory via `29 MCP tools` (stdio/HTTP), `aidememo-agent-sdk` (Python), CLI (`47 CLI commands`, `105 CLI subcommands`), or Python/Node native bindings. |
 
 > **Scope boundary:** High-level **Fleet Control** (queues, leases, retries,
 > board policy) belongs **above AideMemo**. The default memory loop makes **no
@@ -80,11 +80,6 @@ aidememo handoff run --via rex codex-two
 aidememo rex hosts --probe
 aidememo handoff send reviewer --rex-host auto --rex-session Future --rex-spawn window --with-patch \
   --focus "Run full integration suite" --done-when "All tests pass and fact recorded"
-
-# Primary / Client multi-host SQLite WAL cluster sync
-aidememo rex promote --port 3030 --rex-host primary-box
-aidememo rex join --rex-host primary-box --port 3030 --tunnel --token-file ~/.aidememo/primary.token
-aidememo rex sync
 ```
 
 See [Rex Integration Guide](docs/REX.md) and
@@ -106,6 +101,17 @@ one current pin and up to two recent updates when a pin exists.
 For registered workspace sources, search, query and fact list default to current facts.
 Use MCP `current_only: false` to review superseded entries.
 Use `aidememo project remove my-app` to remove the mapping and keep the data.
+
+### Share project memory across two machines
+
+Check that `aidememo rex --help` lists `memory` and `share` in your checkout build.
+Open **View Pane Memory** in Rex to check scope and **Review Memory…** to review
+suggestions. **Project Sharing…** and `aidememo rex share status` show the last exchange.
+
+After [pairing two machines](docs/REX.md#share-selected-projects-between-two-trusted-machines),
+run `aidememo rex share sync` on the client to exchange decisions, lessons and
+conventions for mutually selected projects by default. The separate `aidememo rex sync`
+command pushes and pulls changes across all sources without project filters.
 
 ## Install
 
@@ -130,11 +136,10 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> **Release boundary:** [`v0.2.1`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.1)
-> ships SQLite 3.51 WAL, Rex 4-tier topology, and CAS handoffs across standalone
-> CLI archives (`scripts/install.sh`), `crates.io`, `PyPI`, and `npm`. For
-> unreleased `main` features listed under [`Unreleased`](CHANGELOG.md), build
-> from a checkout (`cargo install --path crates/aidememo-cli`).
+> For [unreleased features](CHANGELOG.md) added after the
+> [`v0.2.2`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.2) tag, run
+> `cargo install --locked --path crates/aidememo-cli` from this checkout.
+> A build can report the same version number as the tag and offer more commands.
 
 ## Quickstart & Agent Setup
 
@@ -229,7 +234,7 @@ and [`docs/OPERATIONS.md`](docs/OPERATIONS.md#pick-embedding-mode).
 | Component | Path | Purpose |
 |---|---|---|
 | `aidememo-core` | `crates/aidememo-core` | SQLite 3.51 WAL store, FTS5 BM25, JSONB analytics, HNSW, graph, CAS handoff ledger |
-| `aidememo-cli` | `crates/aidememo-cli` | CLI (`47 CLI commands`, `103 CLI subcommands`), Rex integration, stdio & HTTP MCP (`29 MCP tools`) |
+| `aidememo-cli` | `crates/aidememo-cli` | CLI (`47 CLI commands`, `105 CLI subcommands`), Rex integration, stdio & HTTP MCP (`29 MCP tools`) |
 | `aidememo-python` / `aidememo-napi` | `crates/aidememo-{python,napi}` | Native in-process Python (PyO3) and Node.js (N-API) bindings |
 | `aidememo-agent-sdk` | `packages/aidememo-agent-sdk` | Python composition SDK (`Memory.open`, `search_rows`, handoff, `aidememo-worker-lane`) |
 | `plugins/{rex,claude,hermes}` | `plugins/` | Rex Lua module/events, Claude Code plugin, Hermes Kanban bridge plugin |

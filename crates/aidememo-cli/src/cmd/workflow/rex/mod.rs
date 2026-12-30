@@ -273,7 +273,7 @@ pub enum RexSub {
     /// Leave the Primary cluster and reset rex.role to local
     #[bpaf(command("leave"))]
     Leave,
-    /// Pull incremental updates from the configured Primary server into the local cache
+    /// Push and pull incremental changes for all sources with the configured Primary
     #[bpaf(command("sync"))]
     Sync,
 }

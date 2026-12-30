@@ -9,6 +9,11 @@ description: Use AideMemo as the local-first memory and CAS handoff plane inside
 
 [Rex](https://www.superlogical.com/rex) (`>= 1.0.1`) is a programmable terminal multiplexer with Lua configuration, session restore (`OSC 7577`), program status tracking (`OSC 7501`), and multi-host SSH forwarding. AideMemo pairs with Rex as a local-first memory and compare-and-swap (CAS) handoff pointer layer so interactive coding agents and worker panes share durable project context without losing tab isolation.
 
+The pane observer, review queue and selected project sharing described here
+are available in this checkout after the v0.2.2 tag. Check `aidememo rex --help`
+for both `memory` and `share` before setup. A checkout build may still report
+the tagged version number.
+
 ## 1. 3-Layer Split
 
 AideMemo keeps terminal execution, memory persistence, and agent orchestration strictly separated:
@@ -32,7 +37,7 @@ aidememo rex setup --force
 `aidememo rex setup --force` performs four steps:
 
 1. **Rex Lua integration**: writes `~/.config/rex/aidememo.lua` and `~/.config/rex/aidememo-events.lua`, inserts `require("aidememo")` into `~/.config/rex/init.lua`, and runs `rex config check`.
-2. **Global WAL store promotion**: promotes an unconfigured default store to `~/.aidememo/store.sqlite` and sets `store.lock_retry_ms = 5000` in `~/.aidememo/config.toml` so concurrent CLI and MCP callers across tabs share one WAL database without lock contention (pass `--keep-store` to keep the existing `store.path`).
+2. **Global WAL store promotion**: promotes an unconfigured default store to `~/.aidememo/store.sqlite` and sets `store.lock_retry_ms = 5000` in `~/.aidememo/config.toml` so concurrent CLI and MCP callers across tabs share one WAL database with retries for lock contention (pass `--keep-store` to keep the existing `store.path`).
 3. **Agent skills & user-scoped MCP**: installs `~/.agents/skills/aidememo` plus per-agent skills and registers user-scoped MCP servers (for example `claude mcp add -s user` so all tabs see AideMemo).
 4. **`SessionStart` hooks**: installs `SessionStart` hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` that execute `aidememo rex session-start --agent <AGENT>`.
 
@@ -123,7 +128,7 @@ stream triggers a reconnect. Use `aidememo rex memory run` for foreground
 diagnostics or a per-user service manager. Background start does not install
 a login service. Restart it after reboot or a binary upgrade.
 
-Use **AideMemo: View Pane Memory** in the Rex palette for any terminal.
+Use **AideMemo: View Pane Memory** in the Rex palette for any local terminal.
 Codex and Claude can use their existing trusted SessionStart hooks. Other
 agents can run `aidememo rex memory context` from the pane. The observer
 does not send unsolicited model prompts or replace MCP tools.
@@ -234,7 +239,7 @@ flowchart TB
   tab_b -. "aidememo rex link" .-> read_merge
 ```
 
-With `rex.tab_isolation = true` (the default), each Rex Tab (`window_id`) is keyed by `host_id::window_id` in `~/.aidememo/rex-sessions.json` and gets an isolated primary write namespace `rex-tab:<window_id>`. Panes split inside the same Tab share that Tab's `source_id` and tracked `aidememo_session_id` automatically.
+With `rex.tab_isolation = true` (the default), each Rex Tab (`window_id`) is keyed by `host_id::window_id` in `~/.aidememo/rex-sessions.json` with a fallback write namespace of `rex-tab:<window_id>`. Without a bound `aidememo_session_id` or linked sources, the deepest registered workspace or worktree on the same store supplies the `source_id`. Two panes in one tab can therefore use different project sources. Explicit source overrides take precedence.
 
 When you link tabs or sessions, writes remain bound to the active Tab's primary `source_id`, while reads join the primary scope and linked namespaces with `|`:
 
@@ -387,7 +392,7 @@ python3 scripts/rex-share-launchd.py --remove --apply  # run on each Mac to unlo
 ```
 
 For an active project check `running`, `matched` and `recent_exchange`.
-The last field covers the preceding 90 seconds. If stale, check both
+The last field indicates an exchange within 90 seconds while sharing is unpaused. If stale, check both
 services, pause state, project names, the remote session and
 `rex -S laptop forward ls --json`. Local reads and writes remain available
 while offline. Unloading the jobs preserves settings and stored facts.

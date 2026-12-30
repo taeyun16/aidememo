@@ -91,7 +91,7 @@ python3 scripts/docs-site-e2e.py
 | 프로필 아티팩트 | `aidememo profile export` |
 | 인증 | `aidememo auth generate`, `aidememo auth login`, `aidememo auth logout`, `aidememo auth list` |
 | 분석 | `aidememo analytics rebuild`, `aidememo analytics stats`, `aidememo analytics query`, `aidememo analytics report` |
-| Rex 터미널 | `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
+| Rex 터미널 | `aidememo rex memory`, `aidememo rex share`, `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
 
 ## MCP 도구
 

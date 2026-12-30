@@ -54,11 +54,18 @@ user` for Claude Code, plus Codex, Cursor, OpenCode, Antigravity, and Hermes),
 install `~/.agents/skills/aidememo` and `SessionStart` hooks, and promote the
 default store to `~/.aidememo/store.sqlite` with `store.lock_retry_ms = 5000`.
 
-When `aidememo mcp` runs inside a Rex pane (`REX_BLOCK`) without an explicit
-`AIDEMEMO_SOURCE_ID` or tool `source_id`, it automatically scopes writes to
-`rex-tab:<window_id>`, merges linked tab/session namespaces with `|` on reads,
-and attaches `session_id` to `aidememo_fact_add` / `aidememo_fact_add_many`
-when bound. When `rex.role = "client"` and the configured Primary is reachable,
+Inside a Rex pane (`REX_BLOCK`), `aidememo mcp` honors explicit `source_id`
+and `AIDEMEMO_SOURCE_ID` overrides. Without a session binding or linked tabs,
+the deepest matching workspace or worktree on the same store supplies the
+project source. The fallback write scope is `rex-tab:<window_id>`. Linked
+reads merge sources with `|`. Bound sessions attach `session_id` to
+`aidememo_fact_add` and `aidememo_fact_add_many`.
+
+On Unix, `aidememo mcp --shared enable` enables a local model worker.
+`aidememo rex share status` reports separately configured project exchanges
+between machines. See [Operations](OPERATIONS.md) and [Rex setup](REX.md).
+
+When `rex.role = "client"` and the configured Primary is reachable,
 stdio `tools/call` requests (except local `topology` and `hosts` queries)
 forward to the Primary HTTP MCP endpoint automatically.
 

@@ -446,7 +446,7 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
 (**Host → Session → Tab → Pane**) using `REX_BLOCK` for live pane scoping:
 
 - `aidememo rex setup [--force]` — host bootstrap: installs `~/.config/rex/aidememo.lua`
-  (8 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
+  (11 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
   promotes default `store.path` to `~/.aidememo/store.sqlite` with
   `store.lock_retry_ms = 5000`, installs skills/MCP (`claude mcp add -s user`),
   and registers `SessionStart` hooks (`aidememo rex session-start`).
@@ -461,6 +461,9 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
     without breaking memory continuity or `source_id`.
   - `aidememo rex link [TARGET_TAB | --session S | --group G]` / `unlink` —
     symmetrically share read visibility across tabs, sessions, or groups.
+- Registered workspaces and their `--worktree` paths use the deepest matching project on the same store unless a higher-priority source or binding applies. The tab source is the fallback.
+- On Unix, inspect `aidememo rex memory context` and `aidememo rex memory pending` before approving a suggestion. Use `aidememo rex memory approve --local-only ID` to exclude a new fact from project sharing.
+- `aidememo rex share status` reports selective two-machine sharing independently of `rex.role`. Use `aidememo rex share sync` on the client. Full-store sync bypasses these project filters. See [Rex setup](docs/REX.md).
 - Multi-host cluster commands:
   - `aidememo rex hosts [--probe]` — inspect known hosts or probe CPU load, free
     RAM, reachability, and active panes for `--rex-host auto` offloading.
@@ -468,8 +471,8 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
     `mcp-serve` and generate a bearer token for Primary mode.
   - `aidememo rex join [--rex-host H --port P --tunnel] --token-file PATH` —
     join a Primary host (optionally via Rex SSH tunnel) as a Client.
-  - `aidememo rex sync` / `aidememo rex leave` — pull incremental updates from
-    the configured Primary or reset `rex.role` back to `local`.
+  - `aidememo rex sync` / `aidememo rex leave` — push and pull incremental updates for all sources
+    or reset `rex.role` back to `local`.
 
 ## MCP integration
 
