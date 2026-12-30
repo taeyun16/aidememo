@@ -139,13 +139,24 @@ rex.action({
   end,
 })
 
+local function share_info(ctx)
+  return decode_json(run_aidememo({"--json", "rex", "share", "status"}, ctx))
+end
+
+local function selected_project(data, source)
+  for _, name in ipairs(data.projects or {}) do
+    if name == source then return true end
+  end
+  return false
+end
+
 rex.action({
   name = "aidememo_remember",
   title = "AideMemo: Remember Fact…",
   description = "Record a durable fact into AideMemo",
   category = "AideMemo",
   keywords = "aidememo remember fact add decision lesson",
-  args = { fact_type = "string?", content = "string?" },
+  args = { fact_type = "string?", content = "string?", local_only = "boolean?" },
   run = function(ctx, args)
     local fact_type = trim(args and args.fact_type)
     if fact_type == "" then
@@ -167,7 +178,34 @@ rex.action({
       title = "AideMemo: Remember (" .. fact_type .. ")", placeholder = "What should AideMemo remember?", confirm = "Save Fact",
     })
     if not content then return cancel end
-    local added = decode_json(run_aidememo({ "--json", "fact", "add", content, "--type", fact_type }, ctx))
+    local cmd = { "--json", "fact", "add", content, "--type", fact_type }
+    local local_only = args and args.local_only
+    if trim(args and args.content) == "" and not local_only then
+      local share = share_info(ctx)
+      if share.selected then
+        local choice = rex.ui.pick({title="Save to " .. share.current_project, items={
+          {id="normal", title="Use project settings", subtitle="Eligible memories sync when connected"},
+          {id="local", title="Keep on this Mac", subtitle="Exclude this new fact from project sharing"},
+        }})
+        if not choice then return {cancelled=true} end
+        local_only = choice == "local"
+        cmd[#cmd+1] = "--source-id"
+        cmd[#cmd+1] = share.current_project
+      end
+    end
+    if local_only then
+      cmd[#cmd+1] = "--tags"
+      cmd[#cmd+1] = "local-only"
+    end
+    local added = decode_json(run_aidememo(cmd, ctx))
+    if local_only then
+      local fact = decode_json(run_aidememo({"--json","fact","get",added.id}, ctx))
+      local verified = false
+      for _, tag in ipairs(fact.tags or {}) do
+        if tag == "local-only" then verified = true end
+      end
+      if not verified then error("Existing fact does not have the local-only tag", 0) end
+    end
     return { ok = true, fact_type = fact_type, fact_id = added and added.id or nil }
   end,
 })
@@ -300,7 +338,7 @@ rex.action({
     if not data then error("could not parse aidememo rex hosts JSON: " .. tostring(jerr), 0) end
     local items = {}
     if data.role == "client" then
-      items[#items + 1] = { id = "_sync", title = "Sync from Primary now", subtitle = tostring(data.primary_url or "client mode") }
+      items[#items + 1] = { id = "_sync", title = "Sync entire store both ways…", subtitle = tostring(data.primary_url or "client mode") }
     end
     items[#items + 1] = { id = "_probe", title = "Probe host resources (CPU / RAM)", subtitle = "Run `aidememo rex hosts --probe` in a new tab" }
     items[#items + 1] = { id = "_sessions", title = "Show Rex Sessions", subtitle = "Run `aidememo rex sessions` in a new tab" }
@@ -322,6 +360,10 @@ rex.action({
     local chosen, why = rex.ui.pick({ title = title, placeholder = "Select an action or inspect host…", items = items })
     if not chosen then return { cancelled = true, reason = why } end
     if chosen == "_sync" then
+      local consent = rex.ui.pick({title="Exchange the entire store?", items={
+        {id="cancel", title="Cancel"}, {id="full",title="Push and pull all sources",subtitle="Project sharing filters do not apply"}
+      }})
+      if consent ~= "full" then return {cancelled=true} end
       return { ok = true, synced = decode_json(run_aidememo({ "--json", "rex", "sync" }, ctx)) }
     elseif chosen == "_probe" then
       local win = open_command_window({ "aidememo", "rex", "hosts", "--probe" }, resolve_block_cwd(ctx), true)
@@ -337,6 +379,123 @@ rex.action({
   end,
 })
 
+-- Keep all approvals tied to the selected pane. JSON queries never show a
+-- picker or change state, even if the terminal is currently running a tool.
+local function require_local_pane(ctx)
+  if not ctx or not ctx.block_id or ctx.server ~= nil or not resolve_block_cwd(ctx) then
+    error("Choose a local terminal with a known working directory", 0)
+  end
+end
+
+local function share_summary(data)
+  if not data.configured then return "Local only", "Project sharing is not configured" end
+  local when = type(data.age_seconds) == "number" and
+    ("Last exchange " .. tostring(data.age_seconds) .. "s ago") or "Waiting for first exchange"
+  local state = "Local only"
+  if data.paused then state = "Sharing paused"
+  elseif data.selected then
+    if not data.running then state = "Sharing service stopped"
+    elseif not data.recent_exchange then state = "Waiting for peer"
+    elseif not data.matched then state = "Local only · peer has not selected this project"
+    else state = "Shared · " .. data.current_project end
+  end
+  local scope = type(data.current_project) == "string" and data.current_project or "unscoped"
+  return state, scope .. " · " .. data.role .. " · " .. when
+end
+
+local function share_picker(ctx, args)
+  require_local_pane(ctx)
+  local data = share_info(ctx)
+  if args and args.json then return data end
+  if not data.configured then
+    empty_pick("AideMemo: Project Sharing", "Local only", "Run aidememo rex share setup on both machines")
+    return {configured=false}
+  end
+  local state, detail = share_summary(data)
+  local items = {
+    {id="refresh", title=state, subtitle=detail},
+    {id="projects", title="Selected here · " .. table.concat(data.projects, ", "),
+     subtitle="Last matched · " .. table.concat(data.last_projects or {}, ", ")},
+    {id="policy", title="Decisions, lessons and conventions",
+     subtitle=data.last_include_notes and "Also sharing notes, claims, patterns and errors" or "Other types stay local"},
+  }
+  if not data.paused and data.role == "client" then
+    items[#items+1] = {id="sync", title="Sync selected projects now", subtitle="Exchange matching projects with the primary"}
+  end
+  items[#items+1] = {id="toggle", title=data.paused and "Resume project sharing…" or "Pause project sharing…",
+    subtitle="Applies to all selected projects on this Mac"}
+  local action = rex.ui.pick({title="AideMemo: Project Sharing", items=items})
+  if action == "toggle" then
+    local op = data.paused and "resume" or "pause"
+    local confirm = rex.ui.pick({title="Change sharing on this Mac?", items={
+      {id="cancel", title="Cancel"},
+      {id=op, title=data.paused and "Resume sharing" or "Pause sharing", subtitle=table.concat(data.projects, ", ")}
+    }})
+    if confirm ~= op then return {cancelled=true} end
+    data = decode_json(run_aidememo({"--json","rex","share",op},ctx))
+    empty_pick("AideMemo: Project Sharing", data.paused and "Sharing paused" or "Sharing resumed",
+      "Local memory stays available")
+  elseif action == "sync" then
+    local ok, result = pcall(run_aidememo, {"--json","rex","share","sync"}, ctx)
+    if not ok then
+      empty_pick("AideMemo: Project Sharing", "Sync unavailable", "Check the Rex forward and sharing status on both machines")
+      return {ok=false}
+    end
+    data = decode_json(result)
+    empty_pick("AideMemo: Project Sharing", "Exchange complete",
+      string.format("Sent %d · received %d", data.sent, data.accepted))
+  end
+  return data
+end
+
+rex.action({
+  name="aidememo_project_share", title="AideMemo: Project Sharing…",
+  description="Check the current project's peer connection, pause or resume sharing",
+  category="AideMemo", keywords="aidememo project sync share primary client offline",
+  args={json="boolean?"}, run=share_picker,
+})
+
+local function review_picker(ctx, args)
+  require_local_pane(ctx)
+  local pending = decode_json(run_aidememo({"--json","rex","memory","pending"},ctx))
+  if args and args.json then return {count=#pending} end
+  if #pending == 0 then
+    empty_pick("AideMemo: Review Memory", "No pending suggestions", "This pane's memory scope is up to date")
+    return {count=0}
+  end
+  local items, by_id = {}, {}
+  for _, entry in ipairs(pending) do
+    by_id[entry.id] = entry
+    items[#items+1] = {id=entry.id, title=entry.summary, subtitle=entry.source_id .. " · " .. entry.fact_type}
+  end
+  local selected = rex.ui.pick({title="AideMemo: Review Memory", items=items})
+  local entry = selected and by_id[selected]
+  if not entry then return {cancelled=true} end
+  local share = share_info(ctx)
+  local choices = {
+    {id="cancel",title="Keep pending",subtitle=entry.summary},
+    {id="approve",title="Save to " .. entry.source_id,subtitle=entry.summary},
+  }
+  if selected_project(share, entry.source_id) then
+    choices[2].subtitle = "Eligible memories sync when connected"
+    choices[#choices+1] = {id="local",title="Keep on this Mac",subtitle="Exclude this new fact from project sharing"}
+  end
+  choices[#choices+1] = {id="discard",title="Discard suggestion",subtitle="No fact will be saved"}
+  local action = rex.ui.pick({title="Review · " .. entry.source_id,items=choices})
+  if action ~= "approve" and action ~= "discard" and action ~= "local" then return {cancelled=true} end
+  local cmd = {"--json","rex","memory",action,selected}
+  if action == "local" then cmd = {"--json","rex","memory","approve","--local-only",selected} end
+  local result = decode_json(run_aidememo(cmd,ctx))
+  empty_pick("AideMemo: Review Memory",action == "discard" and "Suggestion discarded" or "Memory saved",entry.source_id)
+  return result
+end
+
+rex.action({
+  name="aidememo_review_memory", title="AideMemo: Review Memory…",
+  description="Approve or discard suggestions for this pane",
+  category="AideMemo", keywords="aidememo review pending save approve", args={json="boolean?"}, run=review_picker,
+})
+
 -- Read the actual pane context even when an agent has no MCP or startup hook.
 rex.action({
   name = "aidememo_pane_context",
@@ -346,9 +505,7 @@ rex.action({
   keywords = "aidememo context memory pane",
   args = { json = "boolean?" },
   run = function(ctx, args)
-    if not ctx or not ctx.block_id or ctx.server ~= nil or not resolve_block_cwd(ctx) then
-      error("Choose a local terminal with a known working directory", 0)
-    end
+    require_local_pane(ctx)
     local data = decode_json(run_aidememo({ "--json", "rex", "memory", "context" }, ctx))
     if args and args.json then return data end
     local items = {}
@@ -361,7 +518,20 @@ rex.action({
     if #items == 0 then
       items[1] = {id="empty", title="No recent facts or pending handoffs"}
     end
-    rex.ui.pick({title="AideMemo: " .. (data.scope.read_source_id or "Pane Memory"), items=items})
+    local ok, share = pcall(share_info,ctx)
+    if ok and share.configured then
+      local title, subtitle = share_summary(share)
+      items[#items+1] = {id="_share",title=title,subtitle=subtitle}
+    end
+    local available, pending = pcall(function()
+      return decode_json(run_aidememo({"--json","rex","memory","pending"},ctx))
+    end)
+    if available and #pending > 0 then
+      items[#items+1] = {id="_review",title="Review pending suggestions (" .. #pending .. ")"}
+    end
+    local pick = rex.ui.pick({title="AideMemo: " .. (data.scope.read_source_id or "Pane Memory"), items=items})
+    if pick == "_share" then return share_picker(ctx) end
+    if pick == "_review" then return review_picker(ctx) end
     return {ok=true, cache_hit=data.memory_cache_hit}
   end,
 })

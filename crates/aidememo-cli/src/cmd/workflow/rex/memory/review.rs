@@ -142,7 +142,7 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
             Ok(json!({"id":id.to_string(),"source_id":source,"pending":true}))
         }
         MemorySub::Pending => Ok(json!(pending()?)),
-        MemorySub::Approve { ref id } | MemorySub::Discard { ref id } => {
+        MemorySub::Approve { ref id, .. } | MemorySub::Discard { ref id } => {
             let id = id.parse::<ulid::Ulid>()?;
             let path = dir.join(format!("{id}.suggestion"));
             let item: Suggestion = serde_json::from_slice(&fs::read(&path)?)?;
@@ -150,20 +150,31 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                 item.id == id && belongs(&item),
                 "suggestion belongs to a different store or scope"
             );
-            let fact_id = if matches!(sub, MemorySub::Approve { .. }) {
+            let fact_id = if let MemorySub::Approve { local_only, .. } = sub {
                 let wiki = AideMemo::open(store, config.clone())?;
-                Some(
-                    wiki.add_fact(FactInput {
-                        content: item.summary,
-                        fact_type: Some(item.fact_type),
-                        source_id: Some(source.clone()),
-                        actor_id: item.actor_id,
-                        tags: Some(vec!["rex-reviewed".into()]),
-                        observed_at: Some(item.created_at),
-                        ..Default::default()
-                    })?
-                    .to_string(),
-                )
+                let mut tags = vec!["rex-reviewed".into()];
+                if local_only {
+                    tags.push("local-only".into());
+                }
+                let saved = wiki.add_fact(FactInput {
+                    content: item.summary,
+                    fact_type: Some(item.fact_type),
+                    source_id: Some(source.clone()),
+                    actor_id: item.actor_id,
+                    tags: Some(tags),
+                    observed_at: Some(item.created_at),
+                    ..Default::default()
+                })?;
+                if local_only {
+                    ensure!(
+                        wiki.fact_get(&saved)?
+                            .tags
+                            .iter()
+                            .any(|t| t == "local-only"),
+                        "an identical fact already exists without local-only, suggestion kept"
+                    );
+                }
+                Some(saved.to_string())
             } else {
                 None
             };

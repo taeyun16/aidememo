@@ -165,6 +165,7 @@ fn only_mutually_selected_knowledge_crosses_and_reconnect_is_idempotent() {
     a.add("private", "decision", "other project", &[]);
     a.add("shared", "note", "ordinary", &[]);
     a.add("shared", "lesson", "personal", &["--tags", "private"]);
+    a.add("shared", "decision", "keep here", &["--tags", "local-only"]);
     a.add(
         "shared",
         "lesson",

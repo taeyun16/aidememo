@@ -193,6 +193,22 @@ fn scoped_review_and_setup_preview() {
         f.json(&context)["recent_facts"].as_array().unwrap().len(),
         2
     );
+    let local = f.json(&["rex", "memory", "suggest", "--type", "lesson", "personal"]);
+    let save = |id: &str| {
+        f.cmd()
+            .args(["rex", "memory", "approve", "--local-only", id])
+            .output()
+            .unwrap()
+    };
+    assert!(save(local["id"].as_str().unwrap()).status.success());
+    assert!(
+        f.json(&["fact", "list", "--source-id", "work"])
+            .to_string()
+            .contains("local-only")
+    );
+    let duplicate = f.json(&["rex", "memory", "suggest", "--type", "decision", "choose x"]);
+    assert!(!save(duplicate["id"].as_str().unwrap()).status.success());
+    assert_eq!(f.json(&queue)[0]["id"], duplicate["id"]);
 }
 
 #[test]

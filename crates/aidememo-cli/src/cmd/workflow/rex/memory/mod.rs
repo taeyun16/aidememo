@@ -57,6 +57,9 @@ pub enum MemorySub {
     /// Commit a reviewed suggestion in its original scope
     #[bpaf(command("approve"))]
     Approve {
+        /// Exclude this new fact from Rex project sharing
+        #[bpaf(long("local-only"), switch)]
+        local_only: bool,
         #[bpaf(positional("ID"))]
         id: String,
     },
