@@ -145,11 +145,13 @@ pub(super) fn run(
                 return Ok("Rex memory watcher stopped".into());
             }
             return Ok(format!(
-                "Rex memory watcher PID {}  connected={}  panes={}  cache hits={}  misses={}  reconnects={}\nStore: {}",
+                "Rex memory watcher PID {}  connected={}  panes={}  cache hits={}  with facts={}  empty={}  misses={}  reconnects={}\nStore: {}",
                 data["pid"],
                 data["connected"],
                 data["panes"],
                 data["hits"],
+                data["nonempty_hits"],
+                data["empty_hits"],
                 data["misses"],
                 data["reconnects"],
                 store.display()

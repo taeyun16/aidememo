@@ -28,6 +28,8 @@ pub(super) struct RecentFactSummary {
     id: String,
     fact_type: String,
     preview: String,
+    #[serde(default)]
+    observed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -326,6 +328,7 @@ pub(super) fn collect_tab_facts(
             id: f.id.to_string(),
             fact_type: f.fact_type.to_string(),
             preview: single_line_preview(&f.content, 90, "..."),
+            observed_at: Some(f.observed_at.unwrap_or(f.created_at)),
         })
         .collect())
 }
@@ -366,7 +369,16 @@ fn format_session_start_text(payload: &SessionStartPayload) -> String {
     if !payload.recent_facts.is_empty() {
         lines.push("  recent_tab_memory:".to_string());
         for f in &payload.recent_facts {
-            lines.push(format!("    - [{}] {}: {}", f.fact_type, f.id, f.preview));
+            let date = f
+                .observed_at
+                .and_then(|ms| i64::try_from(ms).ok())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| format!(" ({} UTC)", t.format("%Y-%m-%d")))
+                .unwrap_or_default();
+            lines.push(format!(
+                "    - [{}] {}{date}: {}",
+                f.fact_type, f.id, f.preview
+            ));
         }
     }
     lines.push(

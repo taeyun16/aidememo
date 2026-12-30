@@ -706,7 +706,10 @@ fn mcp_install_codex_forwards_rex_block_and_preserves_env_on_reinstall() {
         vec!["CUSTOM_PASSTHROUGH", "REX_BLOCK"]
     );
     assert_eq!(entry["env"]["CUSTOM_KEY"].as_str(), Some("keep-me"));
-    assert_eq!(entry["env"]["AIDEMEMO_ACTOR_ID"].as_str(), Some("new-actor"));
+    assert_eq!(
+        entry["env"]["AIDEMEMO_ACTOR_ID"].as_str(),
+        Some("new-actor")
+    );
 
     // Reinstalling without --actor-id keeps existing env values and deduplicates env_vars.
     c.ok("mcp-install --target codex --force");

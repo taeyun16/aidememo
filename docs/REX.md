@@ -86,6 +86,16 @@ live read. Check `memory_cache_hit` in JSON context output. The status
 counters describe observed processes and requests, without recording the
 fact text. They cannot confirm that a model used a result.
 
+In JSON status, `sessions` is keyed by Rex session ID. A row expires when a
+successful scan no longer sees any of its panes. Agent totals last until the
+observer restarts. `nonempty_hits` counts cached replies with previews and
+`empty_hits` counts cached replies without them. Their sum is `hits`.
+`miss_reasons` separates stale snapshots, unseen panes, moved tabs, directory
+changes, source changes and changes to the store. A miss can still return
+useful facts from a live read. These counters exclude direct MCP calls and
+requests that never reach the observer. SessionStart previews show the
+observation date in UTC, falling back to creation time.
+
 To share one project source across explicitly selected local checkouts,
 repeat `--worktree` as needed. Register independent repositories under
 different names. The deepest matching registered directory wins for the

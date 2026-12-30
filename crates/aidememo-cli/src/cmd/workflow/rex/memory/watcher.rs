@@ -186,11 +186,35 @@ struct Counts {
     panes: usize,
     hits: u64,
     misses: u64,
+    empty_hits: u64,
+    nonempty_hits: u64,
+    miss_reasons: BTreeMap<&'static str, u64>,
 }
+
+impl Counts {
+    fn record(&mut self, outcome: Result<bool, &'static str>) {
+        match outcome {
+            Ok(nonempty) => {
+                self.hits += 1;
+                if nonempty {
+                    self.nonempty_hits += 1
+                } else {
+                    self.empty_hits += 1
+                }
+            }
+            Err(reason) => {
+                self.misses += 1;
+                *self.miss_reasons.entry(reason).or_default() += 1;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     panes: BTreeMap<String, Entry>,
     agents: BTreeMap<String, Counts>,
+    sessions: BTreeMap<String, Counts>,
     reader: Option<Reader>,
     version: Option<i64>,
     scanned: Option<Instant>,
@@ -232,7 +256,7 @@ impl State {
         let mut entries = BTreeMap::new();
         let mut by_source = BTreeMap::<String, Vec<RecentFactSummary>>::new();
 
-        for counts in self.agents.values_mut() {
+        for counts in self.agents.values_mut().chain(self.sessions.values_mut()) {
             counts.panes = 0
         }
         for (block, pane) in panes {
@@ -279,9 +303,16 @@ impl State {
                 }
             };
             self.agents.entry(pane.program).or_default().panes += 1;
+            self.sessions
+                .entry(entry.key.session.clone())
+                .or_default()
+                .panes += 1;
             entries.insert(block, entry);
         }
         self.version = (wiki.data_version()? == before).then_some(before);
+        // Session rows have the lifetime of the observed session. Never allocate
+        // rows for arbitrary identifiers supplied by a socket request.
+        self.sessions.retain(|_, counts| counts.panes != 0);
         self.panes = entries;
         self.scanned = Some(Instant::now());
         self.scans += 1;
@@ -296,29 +327,42 @@ impl State {
         match msg["op"].as_str() {
             Some("read") => {
                 let key: Key = serde_json::from_value(msg["key"].clone())?;
-                let hit = self.panes.get(&key.block).filter(|e| {
-                    e.key == key
-                        && self.connected()
-                        && self.version.is_some()
-                        && self.reader.as_ref().is_some_and(|r| {
-                            Some(r.file) == identity(store).ok()
-                                && r.wiki.data_version().ok() == self.version
-                        })
-                });
+                let result = match self.panes.get(&key.block) {
+                    _ if !self.connected() => Err("stale_snapshot"),
+                    None => Err("unseen_pane"),
+                    Some(e)
+                        if e.key.host != key.host
+                            || e.key.session != key.session
+                            || e.key.window != key.window =>
+                    {
+                        Err("location_changed")
+                    }
+                    Some(e) if e.key.cwd != key.cwd => Err("cwd_changed"),
+                    Some(e) if e.key.source != key.source => Err("source_changed"),
+                    Some(e)
+                        if e.key == key
+                            && self.version.is_some()
+                            && self.reader.as_ref().is_some_and(|r| {
+                                Some(r.file) == identity(store).ok()
+                                    && r.wiki.data_version().ok() == self.version
+                            }) =>
+                    {
+                        Ok(&e.facts)
+                    }
+                    _ => Err("store_changed"),
+                };
                 let agent = match msg["agent"].as_str() {
                     Some("claude") => "claude",
                     Some("codex") => "codex",
                     Some("agy") => "agy",
                     _ => "other",
                 };
-                let counts = self.agents.entry(agent.into()).or_default();
-                if let Some(entry) = hit {
-                    counts.hits += 1;
-                    Ok(json!(entry.facts))
-                } else {
-                    counts.misses += 1;
-                    Ok(Value::Null)
+                let outcome = result.map(|facts| !facts.is_empty());
+                self.agents.entry(agent.into()).or_default().record(outcome);
+                if let Some(counts) = self.sessions.get_mut(&key.session) {
+                    counts.record(outcome);
                 }
+                Ok(json!(result.ok()))
             }
             Some("status") => Ok(json!({
                 "running": true,
@@ -326,6 +370,9 @@ impl State {
                 "pid": std::process::id(),
                 "panes": self.panes.len(),
                 "agents": self.agents,
+                "sessions": self.sessions,
+                "empty_hits": self.agents.values().map(|a|a.empty_hits).sum::<u64>(),
+                "nonempty_hits": self.agents.values().map(|a|a.nonempty_hits).sum::<u64>(),
                 "scans": self.scans,
                 "loads": self.loads,
                 "reconnects": self.reconnects,
@@ -437,7 +484,7 @@ async fn supervise(listener: UnixListener, store: &Path) -> Result<()> {
         state.version = None;
         state.scanned = None;
         state.reconnects += 1;
-        for counts in state.agents.values_mut() {
+        for counts in state.agents.values_mut().chain(state.sessions.values_mut()) {
             counts.panes = 0;
         }
         let retry = tokio::time::Instant::now() + Duration::from_secs(3);

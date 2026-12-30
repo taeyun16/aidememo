@@ -118,6 +118,7 @@ fn observer_scope_lifecycle_and_external_writes() {
     let first = f.json(&hook);
     assert_eq!(first["memory_cache_hit"], true);
     assert_eq!(first["recent_facts"][0]["preview"], "one");
+    assert!(first["recent_facts"][0]["observed_at"].is_u64());
     let out = f
         .cmd()
         .env("AIDEMEMO_SOURCE_ID", "other")
@@ -139,6 +140,14 @@ fn observer_scope_lifecycle_and_external_writes() {
     assert_eq!(report["agents"]["codex"]["panes"], 1);
     assert!(report["hits"].as_u64().unwrap() >= 2);
     assert!(!report.to_string().contains("preview"));
+    let session = &report["sessions"]["session:a"];
+    assert_eq!(session["panes"], 1);
+    assert_eq!(session["nonempty_hits"], report["hits"]);
+    assert_eq!(session["empty_hits"], 0);
+    assert_eq!(session["miss_reasons"]["source_changed"], 1);
+    assert_eq!(session["miss_reasons"]["cwd_changed"], 1);
+    assert!(!report.to_string().contains("block:a"));
+    assert!(!report.to_string().contains(f.home.to_str().unwrap()));
     assert_eq!(f.json(&["rex", "memory", "stop"])["running"], false);
     assert_eq!(f.json(&hook)["memory_cache_hit"], false);
     assert_eq!(f.json(&status)["running"], false);
@@ -238,4 +247,26 @@ fn disconnected_observer_falls_back_then_recovers() {
         f.json(&["rex", "memory", "context"])["memory_cache_hit"],
         true
     );
+}
+
+#[test]
+fn empty_cache_hits_are_separate_from_misses_and_fact_previews() {
+    let f = Fixture::new();
+    let facts = f.json(&["rex", "memory", "context"]);
+    let id = facts["recent_facts"][0]["id"].as_str().unwrap();
+    let out = f.cmd().args(["fact", "delete", id]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    f.json(&["rex", "memory", "start"]);
+    let hook = f.json(&["rex", "session-start", "--agent", "claude"]);
+    assert_eq!(hook["memory_cache_hit"], true);
+    assert_eq!(hook["recent_facts"], serde_json::json!([]));
+    let status = f.json(&["rex", "memory", "status"]);
+    assert_eq!(status["sessions"]["session:a"]["empty_hits"], 1);
+    assert_eq!(status["agents"]["claude"]["empty_hits"], 1);
+    assert_eq!(status["nonempty_hits"], 0);
+    assert_eq!(status["misses"], 0);
 }
