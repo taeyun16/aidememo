@@ -159,6 +159,25 @@ fn inject_rex_tool_defaults(req_val: &mut Value, store_path: &Path, config: &Con
     {
         arguments.insert(field.into(), Value::String(actor));
     }
+    // An installer hint is only for local, scoped mailbox reads. It must never
+    // authorize transitions, stamp facts, or be forwarded to a remote Primary.
+    if tool_name == "aidememo_handoff_inbox"
+        && config.rex.role == "local"
+        && crate::rex_tty::env_nonempty("AIDEMEMO_PRIMARY_URL").is_none()
+        && rex_scope.window_id.is_some()
+        && let Some(source) = rex_scope.read_source_id
+        && matches!(
+            arguments.get("action").and_then(Value::as_str),
+            None | Some("list" | "outbox")
+        )
+        && is_missing_or_blank(arguments.get("actor_id"))
+        && let Some(actor) = crate::rex_tty::env_nonempty("AIDEMEMO_INBOX_ACTOR")
+    {
+        if is_missing_or_blank(arguments.get("source_id")) {
+            arguments.insert("source_id".into(), Value::String(source));
+        }
+        arguments.insert("actor_id".into(), Value::String(actor));
+    }
     if (fact_write
         || (tool_name == "aidememo_handoff" && is_missing_or_blank(arguments.get("session"))))
         && is_missing_or_blank(arguments.get("session_id"))

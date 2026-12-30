@@ -101,6 +101,31 @@ pub fn codex_hooks_path(home: &Path) -> PathBuf {
         .join("hooks.json")
 }
 
+/// Only conventional per-user profile names are safe to use as local routing hints.
+/// Custom directories need an explicit alias. Never expose arbitrary path components.
+pub(crate) fn profile_actor(agent: &str, settings: &Path) -> Option<String> {
+    let dir = settings.parent()?;
+    if dir.parent()? != rex_home_dir().ok()? {
+        return None;
+    }
+    let name = dir.file_name()?.to_str()?.strip_prefix('.')?;
+    let suffix = name.strip_prefix(agent)?;
+    suffix
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| name.to_owned())
+}
+
+fn inbox_hint(agent: &str) -> Option<String> {
+    let home = rex_home_dir().ok()?;
+    let path = match agent {
+        "codex" => codex_hooks_path(&home),
+        "claude" => claude_settings_path(&home),
+        _ => return clean_opt(Some(agent)),
+    };
+    profile_actor(agent, &path)
+}
+
 pub(super) fn run_session_start(
     store_path: &Path,
     config: &Config,
@@ -121,7 +146,9 @@ pub(super) fn run_session_start(
             aidememo_core::types::join_source_scopes(Some(&source), std::iter::empty());
         scope.linked_sources.clear();
     }
-    let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID").or_else(|| clean_opt(agent.as_deref()));
+    let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID")
+        .or_else(|| env_nonempty("AIDEMEMO_INBOX_ACTOR"))
+        .or_else(|| agent.as_deref().and_then(inbox_hint));
     let (pending_handoffs, recent_facts, memory_cache_hit) = if store_path.is_file() {
         collect_pane_context(
             store_path,
