@@ -78,11 +78,25 @@ observed, which is normal for some daemon clients. A fresh probe cannot
 verify an existing client's environment or approvals. The script exits 1
 for no terminals, a failed probe or a different executable.
 
+Use `--all-processes --json` to include desktop and background clients,
+the shared worker and the observer. The report contains `panes`, `processes`
+and the totals `images` and `probes`. A null block means the immediate parent
+was not observed in a foreground pane. Process names alone cannot establish
+which AideMemo subcommand is running. Verify the owner before restarting
+anything. Both process modes report unreadable executable identities as
+`unknown` and exit 1 on unknown or different images.
+
+For a quick check without calling Rex, opening a store or counting cache
+hits, run `python3 scripts/rex-connections.py --processes-only`. On macOS
+a single lsof snapshot checks the selected PIDs.
+
 If sharing is already enabled, `aidememo mcp --shared restart` updates the
 shared worker. Each agent still owns its stdio process, including inbox
 defaults. Reload the client's MCP configuration when supported. Otherwise
 wait for tasks to finish, preserve drafts, and resume the exact conversation
-in its original profile and directory. Older clients can pass both
+in its original profile and directory. Reuse the original launcher, including
+any Rex shell function that configures companion servers like Regent.
+Copying process arguments alone can lose per-launch credentials. Older clients can pass both
 `actor_id` and `source_id` explicitly to `aidememo_handoff_inbox` for
 `list` or `outbox` in the meantime.
 
