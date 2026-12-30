@@ -4,6 +4,8 @@ pub mod bootstrap;
 pub mod cluster;
 pub mod memory;
 pub mod sessions;
+#[cfg(unix)]
+mod share;
 pub mod topology;
 
 pub use self::bootstrap::{claude_settings_path, codex_hooks_path, is_aidememo_hook_item};
@@ -66,6 +68,10 @@ aidememo.rex_binary = {}
 
 #[derive(Debug, Clone, Bpaf)]
 pub enum RexSub {
+    /// Share selected project memories over a private Rex Unix socket
+    #[cfg(unix)]
+    #[bpaf(command("share"))]
+    Share(#[bpaf(external(share::share_sub))] share::ShareSub),
     /// Manage shared local Rex memory and review explicit memory suggestions
     #[bpaf(command("memory"))]
     Memory(#[bpaf(external(memory::memory_sub))] memory::MemorySub),
@@ -326,6 +332,8 @@ pub fn run_rex(
     json: bool,
 ) -> Result<String, AideMemoError> {
     match sub {
+        #[cfg(unix)]
+        RexSub::Share(sub) => share::run(sub, store_path, &config),
         RexSub::Memory(sub) => memory::run(sub, store_path, &config, json),
         RexSub::Status => run_status(store_path, &config, json),
         RexSub::Bind {
