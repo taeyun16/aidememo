@@ -51,7 +51,40 @@ rex config check
 rex config reload
 ```
 
-For interactive agent panes that were already open before running setup, reconnect MCP (`/mcp`) or trigger the `aidememo_prime_pane` palette action (`AideMemo: Prime Current Agent Pane`), which injects a one-line prompt telling the pane to run `aidememo rex session-start` (or call `aidememo_context` and `aidememo_handoff_inbox`).
+### Check existing connections after an upgrade
+
+Use **AideMemo: View Pane Memory** in any local terminal, including a busy
+agent pane. It reads the active project or tab without sending input.
+**Prime Current Agent Pane** sends a prompt. It does not reconnect MCP.
+
+For a local store with tab isolation, run the following from the checkout
+after reloading the palette. The second command uses Python 3.9+.
+
+```bash
+aidememo mcp --shared status
+python3 scripts/rex-connections.py --json
+```
+
+Each row compares the palette's session and window with Rex and tests a
+fresh stdio inbox read using the same pane, directory and store. A temporary
+read-only actor hint checks automatic source selection. The check uses
+offline routing. It prints no transcripts, assignment text or memory content.
+
+On macOS and Linux, `direct` compares the executable of each immediate
+AideMemo child with the installed CLI by device and inode. `different`
+can mean an old executable or another installation. `unknown` means the
+image could not be identified. An empty array means no direct child was
+observed, which is normal for some daemon clients. A fresh probe cannot
+verify an existing client's environment or approvals. The script exits 1
+for no terminals, a failed probe or a different executable.
+
+If sharing is already enabled, `aidememo mcp --shared restart` updates the
+shared worker. Each agent still owns its stdio process, including inbox
+defaults. Reload the client's MCP configuration when supported. Otherwise
+wait for tasks to finish, preserve drafts, and resume the exact conversation
+in its original profile and directory. Older clients can pass both
+`actor_id` and `source_id` explicitly to `aidememo_handoff_inbox` for
+`list` or `outbox` in the meantime.
 
 ### Local pane memory on Unix
 
