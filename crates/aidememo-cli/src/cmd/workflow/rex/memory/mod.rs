@@ -9,6 +9,8 @@ use std::path::Path;
 #[cfg(unix)]
 mod capture;
 #[cfg(unix)]
+mod connections;
+#[cfg(unix)]
 mod review;
 #[cfg(unix)]
 mod watcher;
@@ -24,6 +26,13 @@ pub enum MemorySub {
     /// Show pane and cache counts without memory contents
     #[bpaf(command("status"))]
     Status,
+    /// Inspect direct agent processes and after-turn guidance on this host
+    #[bpaf(command("connections"))]
+    Connections {
+        /// Enable or mute desktop notices for this observer
+        #[bpaf(long("alerts"), argument("on|off"))]
+        alerts: Option<String>,
+    },
     /// Count current facts, references and pending suggestions in this write scope
     #[bpaf(command("audit"))]
     Audit,
@@ -139,6 +148,9 @@ pub(super) fn run(
                 remove,
                 print,
             } => capture::hook(&agent, &store, remove, print).map_err(error)?,
+            MemorySub::Connections { alerts } => {
+                connections::report(&store, alerts).map_err(error)?
+            }
             MemorySub::Start => start(&store)?,
             MemorySub::Status | MemorySub::Stop => {
                 watcher::control(&store, matches!(sub, MemorySub::Stop)).map_err(error)?

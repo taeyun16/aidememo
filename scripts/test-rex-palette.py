@@ -11,6 +11,9 @@ PRELUDE = r'''
 local actions, calls, choices, windows = {}, {}, {}, {}
 local dir, fallback, current = "/project", false, "/project"
 local bound = "tracked"
+local agent, pid, state, image = "codex",42,"working","different"
+local trusted, changed, hint = true,false,nil
+local uuid="12345678-1234-1234-1234-123456789abc"
 local function reply(value) return {ok=true,stdout=value} end
 local function exec(cmd,opts)
   local line = table.concat(cmd," ")
@@ -29,7 +32,10 @@ local function exec(cmd,opts)
   end
   assert(cmd[1]=="/Our Bin/am" and opts.cwd==dir and opts.env.REX_BLOCK=="b",line)
   calls[#calls+1] = line
-  if line:find("memory context") then
+  if line:find("memory connections") then
+    return reply({alerts=not line:find("alerts off"),desktop_supported=true,agents={
+      {block_id="b",session_id="s",agent=agent,pid=42,turn="idle",image=image,ready=image~="current"}}})
+  elseif line:find("memory context") then
     return reply({scope={read_source_id="work",session_id=bound},recent_facts={{id="f",preview="text"}}})
   elseif line:find("session list") then return reply({{name="selected",fact_count=2}})
   elseif line:find("memory audit") then
@@ -53,7 +59,14 @@ local rex = {
     assert(params.session_id=="s" and params.block_id=="b")
     if fallback=="url" and method=="pwd" then return {pwd="file:///pro%6Aect"} end
     if fallback then return {} end
-    if method=="process" then return {foreground={cwd=dir}} end
+    if method=="process" then return {foreground={cwd=dir,pid=pid,name=agent}} end
+    if method=="program_status" then
+      return {records={{app=agent=="claude" and "claude-code" or "codex",owner={pid=pid},state=state}}}
+    end
+    if method=="program_resume_records" then
+      return {records={{owner={pid=pid},program=agent,trusted=trusted,chosen=true,cwd=dir,
+        command={"claude","--resume",uuid,"--ignored"}}}}
+    end
   end},
   layout={block=function(spec) return spec.options end,
     horizontal=function(_,left,right) return {left=left,right=right} end},
@@ -65,6 +78,8 @@ local rex = {
   json={decode=function(x) return x end},
   ui={pick=function(spec)
     local id=table.remove(choices,1)
+    if id=="guide" and changed then pid=43 end
+    if spec.items[3] and spec.items[3].id=="resume" then hint=spec.items[3].title end
     if id then
       for _,item in ipairs(spec.items) do if item.id==id then return id end end
       error("missing picker option " .. id)
@@ -119,6 +134,24 @@ invoke("project_share",{"replacements"})
 invoke("project_share",{"toggle","cancel"})
 assert(calls[#calls]:find("share status"))
 assert(invoke("pane_context",{"_review","q","cancel"}).cancelled)
+assert(not invoke("agent_mcp",{},{json=true}).ready)
+assert(invoke("pane_context",{"_mcp","keep"}).ok)
+assert(invoke("agent_mcp",{"alerts"}).ok)
+assert(calls[#calls]:find("alerts off"))
+state="done"
+assert(invoke("agent_mcp",{"guide"}).ok and hint:match("launcher: resume$"))
+changed=true
+assert(invoke("agent_mcp",{"guide"}).cancelled)
+changed,pid,agent=false,42,"claude"
+assert(invoke("agent_mcp",{"guide"}).ok and hint:sub(-36)==uuid)
+trusted=false
+assert(invoke("agent_mcp",{"guide"}).ok and hint:sub(-8)=="--resume")
+trusted,uuid=true,"bad input"
+assert(invoke("agent_mcp",{"guide"}).ok and hint:sub(-8)=="--resume")
+state="error"
+assert(not invoke("agent_mcp",{},{json=true}).ready)
+state,image="idle","current"
+assert(not invoke("agent_mcp",{},{json=true}).ready)
 for name in pairs(actions) do assert(seen[name:sub(10)],name) end
 fallback="url"
 assert(invoke("pane_context",{}, {json=true}).scope.read_source_id=="work")
@@ -135,6 +168,7 @@ for _,name in ipairs({"pane_context","review_memory","project_share"}) do
 end
 local peer={server="peer",session_id="s",block_id="b",origin="palette"}
 assert(invoke("project_share",{}, {json=true},peer).role=="client")
+assert(invoke("agent_mcp",{}, {},peer).cancelled)
 assert(invoke("remember",{},{content="secret"},peer).cancelled)
 assert(#calls==count)
 '''

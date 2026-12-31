@@ -1,6 +1,7 @@
 //! Store-local observer. Only a matched hook receives previews over the user-private socket.
 use super::{
     bootstrap::{RecentFactSummary, collect_tab_facts},
+    connections::{Agent, Tracker, Turn},
     directory, env_nonempty, normalize_store_path,
     topology::{self, ResolvedRexScope, RexLocation},
 };
@@ -25,13 +26,13 @@ use tokio::net::UnixListener;
 const LUA: &str = include_str!("../../../../../assets/rex/aidememo-memory.lua");
 const MAX_AGE: Duration = Duration::from_secs(15);
 
-fn socket(store: &Path) -> Result<PathBuf> {
+pub(super) fn socket(store: &Path) -> Result<PathBuf> {
     let digest = Sha256::digest(store.as_os_str().as_encoded_bytes());
     let key = u64::from_be_bytes(digest[..8].try_into()?);
     Ok(directory()?.join(format!("{key:016x}")))
 }
 
-fn request(store: &Path, msg: &Value, timeout: Duration) -> Result<Value> {
+pub(super) fn request(store: &Path, msg: &Value, timeout: Duration) -> Result<Value> {
     let mut stream = UnixStream::connect(socket(store)?)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -175,6 +176,8 @@ struct Pane {
     cwd: PathBuf,
     pid: u32,
     program: String,
+    #[serde(default)]
+    turn: Turn,
 }
 struct Entry {
     key: Key,
@@ -212,6 +215,7 @@ impl Counts {
 
 #[derive(Default)]
 struct State {
+    connections: Tracker,
     panes: BTreeMap<String, Entry>,
     agents: BTreeMap<String, Counts>,
     sessions: BTreeMap<String, Counts>,
@@ -259,6 +263,7 @@ impl State {
         for counts in self.agents.values_mut().chain(self.sessions.values_mut()) {
             counts.panes = 0
         }
+        let mut agents = Vec::new();
         for (block, pane) in panes {
             if !pane.cwd.is_absolute() {
                 continue;
@@ -302,6 +307,15 @@ impl State {
                     facts,
                 }
             };
+            if matches!(pane.program.as_str(), "codex" | "claude") {
+                agents.push(Agent {
+                    block_id: block.clone(),
+                    session_id: entry.key.session.clone(),
+                    agent: pane.program.clone(),
+                    pid: pane.pid,
+                    turn: pane.turn,
+                });
+            }
             self.agents.entry(pane.program).or_default().panes += 1;
             self.sessions
                 .entry(entry.key.session.clone())
@@ -313,6 +327,10 @@ impl State {
         // Session rows have the lifetime of the observed session. Never allocate
         // rows for arbitrary identifiers supplied by a socket request.
         self.sessions.retain(|_, counts| counts.panes != 0);
+        if !self.connected() {
+            self.connections = Tracker::default();
+        }
+        self.connections.scan(store, agents);
         self.panes = entries;
         self.scanned = Some(Instant::now());
         self.scans += 1;
@@ -325,6 +343,9 @@ impl State {
 
     fn respond(&mut self, store: &Path, msg: Value) -> Result<Value> {
         match msg["op"].as_str() {
+            Some("connections") => {
+                Ok(json!({"connected":self.connected(),"agents":self.connections.agents()}))
+            }
             Some("read") => {
                 let key: Key = serde_json::from_value(msg["key"].clone())?;
                 let result = match self.panes.get(&key.block) {
@@ -480,6 +501,7 @@ async fn supervise(listener: UnixListener, store: &Path) -> Result<()> {
             Err(e) => tracing::warn!("Rex observer reconnect: {e}"),
         }
         state.panes.clear();
+        state.connections = Tracker::default();
         state.reader = None;
         state.version = None;
         state.scanned = None;

@@ -676,6 +676,125 @@ pane_action({
   category="AideMemo", keywords="aidememo review pending save approve", args={json="boolean?"}, run=review_picker,
 })
 
+-- Advisory only. Never replay a terminal's argv, environment or keystrokes.
+local function terminal_info(ctx, method)
+  local ok, data = pcall(rex.block.call, TERMINAL_CREATOR, method,
+    {session_id=ctx.session_id, block_id=ctx.block_id})
+  if ok and data then return data end
+  return rex_json({"block","call","-s",ctx.session_id,"-b",ctx.block_id,method})
+end
+
+local function live_turn(ctx, row)
+  local status = terminal_info(ctx,"program_status")
+  local proc = terminal_info(ctx,"process")
+  local fg = proc and proc.foreground
+  if not fg or fg.pid ~= row.pid or fg.name ~= row.agent or fg.cwd ~= ctx.cwd then return "unknown" end
+  local expected = row.agent == "claude" and "claude-code" or "codex"
+  local turn
+  for _, r in ipairs(status and status.records or {}) do
+    if not r.owner or r.owner.pid ~= fg.pid or r.app ~= expected then return "unknown" end
+    local state = r.state == "done" and "idle" or r.state
+    if state ~= "working" and state ~= "idle" then return "unknown" end
+    if turn and state ~= turn then return "unknown" end
+    turn = state
+  end
+  return turn or "unknown"
+end
+
+local function resume_hint(ctx, row)
+  if row.agent == "codex" then return "resume" end
+  local records = terminal_info(ctx,"program_resume_records")
+  local id
+  for _, r in ipairs(records and records.records or {}) do
+    if r.chosen == true then
+      local cmd = r.command
+      if id or r.trusted ~= true or not r.owner or r.owner.pid ~= row.pid or r.cwd ~= ctx.cwd
+        or (r.program ~= "claude" and r.program ~= "claude-code")
+        or type(cmd) ~= "table" or cmd[1] ~= "claude" or cmd[2] ~= "--resume"
+        or type(cmd[3]) ~= "string" or #cmd[3] ~= 36
+        or not cmd[3]:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") then
+        return "--resume"
+      end
+      id = cmd[3]
+    end
+  end
+  return id and ("--resume " .. id) or "--resume"
+end
+
+local function check_agent(ctx, alerts)
+  local cmd = {"--json","rex","memory","connections"}
+  if alerts then cmd[5],cmd[6] = "--alerts",alerts end
+  local report = decode_json(run_aidememo(cmd,ctx))
+  local data = {turn="unknown",image="unknown",ready=false,alerts=report.alerts,
+    desktop_supported=report.desktop_supported}
+  for _, row in ipairs(report.agents or {}) do
+    if row.block_id == ctx.block_id and row.session_id == ctx.session_id then
+      data.agent, data.pid, data.image = row.agent, row.pid, row.image
+      data.turn = live_turn(ctx, row)
+      data.ready = data.turn == "idle" and row.ready == true
+      break
+    end
+  end
+  return data
+end
+
+local function connection_picker(ctx,args)
+  local title = "AideMemo: Check Agent MCP"
+  local ok, data = pcall(check_agent,ctx)
+  if not ok then
+    if args and args.json then error(data,0) end
+    empty_pick(title,"Check the memory observer","Run aidememo rex memory status on this host")
+    return {cancelled=true}
+  end
+  if args and args.json then return data end
+  local reason = {
+    current="Installed executable in use · no refresh indicated",
+    different="Different executable · older build or another installation",
+    unobserved="No direct child seen · a daemon connection may be normal",
+    unknown="Cannot verify a direct AideMemo process",
+  }
+  local items = {{id="keep",title="Keep working",subtitle=reason[data.image]}}
+  if data.ready then
+    items[#items+1] = {id="guide",title="Show restart and resume steps",
+      subtitle="Optional · no commands will run"}
+  elseif data.image ~= "current" then
+    items[1].title = data.turn == "working" and "Wait for this turn to finish" or "Recheck when the agent is idle"
+  end
+  if data.desktop_supported then
+    items[#items+1] = {id="alerts",title=data.alerts and "Mute after-turn notices" or "Enable after-turn notices",
+      subtitle="All local panes using this store"}
+  end
+  local pick = rex.ui.pick({title=title .. " · " .. (data.agent or "terminal") .. " · " .. ctx.block_id:sub(-6),items=items})
+  if pick == "alerts" then
+    local updated = check_agent(ctx,data.alerts and "off" or "on")
+    empty_pick(title,updated.alerts and "After-turn notices enabled" or "After-turn notices muted")
+  elseif pick == "guide" and data.ready then
+    local hint = resume_hint(ctx,data)
+    local fresh = check_agent(ctx)
+    if not fresh.ready or fresh.agent ~= data.agent or fresh.pid ~= data.pid or fresh.image ~= data.image then
+      empty_pick(title,"Pane or connection changed","Check again when idle")
+      return {cancelled=true}
+    end
+    rex.ui.pick({title="Resume " .. data.agent .. " · instructions only",items={
+      {id="save",title="1. Confirm the turn ended and save drafts",subtitle="Skip restart if your existing MCP connection works as intended"},
+      {id="exit",title="2. Exit the agent normally and keep this terminal open",subtitle="Use the same project directory, launcher and account"},
+      {id="resume",title="3. Append to your original launcher: " .. hint,subtitle="Choose the same conversation if prompted. Stop if unsure."},
+      {id="verify",title="4. Reopen Check Agent MCP",subtitle="Verify the executable and try a memory read"},
+    }})
+  end
+  return {ok=true}
+end
+
+pane_action({
+  name = "aidememo_agent_mcp",
+  title = "AideMemo: Check Agent MCP",
+  description = "Inspect a local agent and see optional resume steps after a turn",
+  category = "AideMemo",
+  keywords = "aidememo mcp connection restart resume",
+  args = { json = "boolean?" },
+  run = connection_picker,
+})
+
 -- Read the actual pane context even when an agent has no MCP or startup hook.
 pane_action({
   name = "aidememo_pane_context",
@@ -713,8 +832,10 @@ pane_action({
         items[#items+1] = {id="_review",title="Review pending suggestions (" .. audit.pending .. ")"}
       end
     end
+    items[#items+1] = {id="_mcp",title="Check Agent MCP",subtitle="Connection and resume steps after a turn"}
     local scope = trim(data.scope and data.scope.read_source_id)
     local pick = rex.ui.pick({title="AideMemo: " .. (scope ~= "" and scope or "Pane Memory"), items=items})
+    if pick == "_mcp" then return connection_picker(ctx) end
     if pick == "_audit" then
       local c = audit.coverage
       local rows = {

@@ -115,6 +115,18 @@ fn observer_scope_lifecycle_and_external_writes() {
     let worker: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(worker["connected"], true);
     assert_eq!(worker["pid"], f.json(&start)["pid"]);
+    let connections = ["rex", "memory", "connections"];
+    let info = f.json(&connections);
+    assert_eq!(info["alerts"], true);
+    assert_eq!(info["agents"][0]["turn"], "unknown");
+    assert_eq!(info["agents"][0]["ready"], false);
+    assert!(!info.to_string().contains("work/"));
+    for (choice, enabled) in [("off", false), ("on", true)] {
+        assert_eq!(
+            f.json(&["rex", "memory", "connections", "--alerts", choice])["alerts"],
+            enabled
+        );
+    }
     let first = f.json(&hook);
     assert_eq!(first["memory_cache_hit"], true);
     assert_eq!(first["recent_facts"][0]["preview"], "one");
