@@ -1032,6 +1032,34 @@ impl SqliteStore {
         })
     }
 
+    pub(crate) fn supersede_if_unchanged(
+        &self,
+        previous: &FactRecord,
+        replacement: &FactRecord,
+    ) -> Result<bool> {
+        if previous.id == replacement.id
+            || previous.source_id != replacement.source_id
+            || previous.superseded_at.is_some()
+            || replacement.superseded_at.is_some()
+            || previous.pinned
+        {
+            return Ok(false);
+        }
+        self.with_immediate_tx("facts", |tx| {
+            let mut old = Self::get_fact_record(tx, &previous.id)?;
+            if &old != previous || &Self::get_fact_record(tx, &replacement.id)? != replacement {
+                return Ok(false);
+            }
+            old.update(FactUpdate {
+                superseded_at: Some(crate::time::current_epoch_ms()),
+                superseded_by: Some(replacement.id),
+                ..Default::default()
+            });
+            Self::update_fact_record(tx, &old)?;
+            Ok(true)
+        })
+    }
+
     /// Delete one fact.
     ///
     /// # Errors

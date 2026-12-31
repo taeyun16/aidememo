@@ -565,6 +565,8 @@ local function share_picker(ctx, args)
     {id="refresh", title=state, subtitle=detail},
     {id="projects", title="Selected here · " .. table.concat(data.projects, ", "),
      subtitle="Last matched · " .. table.concat(data.last_projects or {}, ", ")},
+    {id="replacements", title=data.replacements and "Follow replacements on unchanged copies" or "No replacement support in last exchange",
+     subtitle=string.format("Last exchange · %d copies superseded · local edits and pins protected", data.superseded or 0)},
     {id="policy", title="Decisions, lessons and conventions",
      subtitle=data.last_include_notes and "Also sharing notes, claims, patterns and errors" or "Other types stay local"},
   }
@@ -592,7 +594,7 @@ local function share_picker(ctx, args)
     end
     data = decode_json(result)
     empty_pick("AideMemo: Project Sharing", "Exchange complete",
-      string.format("Sent %d · received %d", data.sent, data.accepted))
+      string.format("Sent %d · received %d · superseded %d", data.sent, data.accepted, data.superseded or 0))
   end
   return data
 end

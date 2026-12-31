@@ -865,3 +865,24 @@ fn korean_technical_terms_and_attached_particles_reach_scoped_english_facts() {
     assert!(find("백업관리자는").is_empty());
     assert_eq!(find("backup"), [english]);
 }
+
+#[test]
+fn concurrent_local_change_prevents_conditional_replacement() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("race.sqlite");
+    let writer = open_wiki(&path);
+    let other = open_wiki(&path);
+    let old = writer
+        .fact_get(&add_fact(&writer, "old", vec![], Some("a")))
+        .unwrap();
+    let new = writer
+        .fact_get(&add_fact(&writer, "new", vec![], Some("a")))
+        .unwrap();
+    let foreign = writer
+        .fact_get(&add_fact(&writer, "foreign", vec![], Some("b")))
+        .unwrap();
+    assert!(!writer.supersede_if_unchanged(&old, &foreign).unwrap());
+    other.fact_pin(&old.id, true).unwrap();
+    assert!(!writer.supersede_if_unchanged(&old, &new).unwrap());
+    assert!(writer.fact_get(&old.id).unwrap().superseded_at.is_none());
+}

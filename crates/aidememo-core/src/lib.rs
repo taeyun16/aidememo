@@ -937,6 +937,21 @@ impl AideMemo {
         store.fact_archive_to(&mut cold_store, &hot_ids)
     }
 
+    /// Link two current facts in the same source only if both still match
+    /// the caller's snapshots. A pinned predecessor is always protected.
+    ///
+    /// # Errors
+    /// Returns an error if either fact is missing or the transaction fails.
+    pub fn supersede_if_unchanged(
+        &self,
+        previous: &types::FactRecord,
+        replacement: &types::FactRecord,
+    ) -> Result<bool> {
+        self.store
+            .write()
+            .supersede_if_unchanged(previous, replacement)
+    }
+
     /// Mark `old_id` as superseded by `new_id`. Sets `old.superseded_at = now`
     /// and `old.superseded_by = new_id`. Errors if either ID doesn't exist or
     /// `old_id` is already superseded.

@@ -399,8 +399,19 @@ over 16 KiB are excluded. Each message is limited to 4 MiB.
 The client retries every 30 seconds. When the eligible set changes it sends
 a snapshot. Received facts are deduplicated locally and tagged `rex-shared`.
 Counts refer to exchanged items, including duplicates. An edit can add
-a new fact. Deletions, supersession, pins, review queues and handoffs do
-not propagate. Each side must remove unwanted copies independently.
+a new fact. Deletions, pins, references, review queues and handoffs stay
+local. Each side must remove unwanted copies independently.
+
+When both peers support replacements, a new import also gets a version tag.
+If the original writer later uses `aidememo fact supersede OLD NEW`, the next
+exchange can link the unchanged copy to its successor in the same project.
+Only fingerprints of previously exchanged versions accompany the new text.
+Eligible intermediate replacements can be skipped while offline. A private
+or excluded intermediate breaks the chain. Local originals, edited or pinned
+copies, imports from older versions and records that collide with a local
+fact require manual review. In **Project Sharing…** or
+`aidememo --json rex share status`, `replacements` shows negotiated support
+and `superseded` counts local links applied during the last exchange.
 
 ```bash
 aidememo --json rex share status

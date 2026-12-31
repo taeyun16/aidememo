@@ -231,3 +231,117 @@ fn only_mutually_selected_knowledge_crosses_and_reconnect_is_idempotent() {
             .contains("ordinary")
     );
 }
+
+#[test]
+fn replacement_follows_offline_chain_but_protects_local_records_and_private_hops() {
+    use aidememo_core::{AideMemo, Config, FactListOpts, types::FactUpdate};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let a = Node::new(root.path(), "primary");
+    let b = Node::new(root.path(), "client");
+    a.configure("primary", &[]);
+    b.configure("client", &[]);
+    for name in [
+        "pinned",
+        "edited",
+        "collision",
+        "before private",
+        "before delete",
+    ] {
+        a.add("shared", "decision", name, &[]);
+    }
+    b.add("shared", "decision", "collision", &[]);
+    let _server = Server(a.cmd().args(["rex", "share", "run"]).spawn().unwrap());
+    for _ in 0..300 {
+        if a.share().join("primary.sock").exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let first = exchange(&b, &a, true).unwrap();
+    assert_eq!(first["replacements"], true);
+    let open =
+        |node: &Node| AideMemo::open(&node.home.join("db.sqlite"), Config::default()).unwrap();
+    let left = open(&a);
+    let right = open(&b);
+    let get = |wiki: &AideMemo, content: &str| {
+        wiki.fact_list(FactListOpts {
+            source_id: Some("shared".to_owned()),
+            limit: None,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .find(|f| f.content == content)
+        .unwrap()
+    };
+    let old = get(&right, "primary");
+    assert!(old.tags.iter().any(|t| t.starts_with("rex-version:")));
+    let pinned = get(&right, "pinned");
+    right.fact_pin(&pinned.id, true).unwrap();
+    let edited = get(&right, "edited");
+    right
+        .fact_update(
+            &edited.id,
+            FactUpdate {
+                content: Some("local edit".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    a.add("shared", "decision", "middle", &[]);
+    a.add("shared", "decision", "latest", &[]);
+    a.add("shared", "decision", "hidden", &["--tags", "local-only"]);
+    let latest = get(&left, "latest").id;
+    for (before, after) in [
+        ("primary", "middle"),
+        ("middle", "latest"),
+        ("pinned", "latest"),
+        ("edited", "latest"),
+        ("collision", "latest"),
+        ("before private", "hidden"),
+        ("hidden", "latest"),
+    ] {
+        left.fact_supersede(&get(&left, before).id, &get(&left, after).id)
+            .unwrap();
+    }
+    left.fact_delete(&get(&left, "before delete").id).unwrap();
+    b.add("shared", "lesson", "client update", &[]);
+    right
+        .fact_supersede(&get(&right, "client").id, &get(&right, "client update").id)
+        .unwrap();
+    let result = exchange(&b, &a, true).unwrap();
+    assert_eq!(result["superseded"], 1);
+    let received = get(&right, "latest").id;
+    assert_ne!(received, latest);
+    assert_eq!(
+        right.fact_get(&old.id).unwrap().superseded_by,
+        Some(received)
+    );
+    assert_eq!(
+        get(&left, "client").superseded_by,
+        Some(get(&left, "client update").id)
+    );
+    for name in [
+        "pinned",
+        "local edit",
+        "collision",
+        "before private",
+        "before delete",
+    ] {
+        assert!(get(&right, name).superseded_at.is_none(), "{name}");
+    }
+    assert!(
+        !right
+            .fact_list(FactListOpts::default())
+            .unwrap()
+            .iter()
+            .any(|f| matches!(f.content.as_str(), "hidden" | "middle"))
+    );
+    let replay = exchange(&b, &a, true).unwrap();
+    assert_eq!(replay["accepted"], 0);
+    assert_eq!(replay["superseded"], 0);
+    assert_eq!(
+        right.fact_get(&old.id).unwrap().superseded_by,
+        Some(received)
+    );
+}
