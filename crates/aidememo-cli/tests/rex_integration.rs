@@ -2440,7 +2440,7 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
     assert!(String::from_utf8_lossy(&conflict.stderr).contains("another memory capture hook"));
     let event = serde_json::json!({
         "hook_event_name":"Stop","cwd":home,"source_id":"foreign","transcript_path":"ignored",
-        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n**Decision: Ignore broken marker\n- **교훈:** 검증을 먼저 진행합니다.\n* **Decision**： Keep UTC\nError: detect retries\nDecision: fourth"
+        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n**Decision: Ignore broken marker\n- **교훈:** 검증을 먼저 진행합니다.\n근거: docs/guide.md#start\n* **Decision**： Keep UTC\nSource: ../private.md\nError: detect retries\nSource: 1234abc\nDecision: fourth"
     });
     let capture = || {
         let mut child = Command::new("/bin/sh")
@@ -2472,8 +2472,16 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
     assert!(items.iter().any(|s| s["summary"] == "Keep UTC"));
     assert!(!pending.to_string().contains("sk-proj-"));
     assert!(!pending.to_string().contains("example"));
+    let lesson = items.iter().find(|s| s["fact_type"] == "lesson").unwrap();
+    assert_eq!(lesson["reference"], "docs/guide.md#start");
+    assert!(!pending.to_string().contains("private.md"));
+    assert!(items.iter().any(|s| s["reference"] == "1234abc"));
     assert_eq!(run(&["stats"])["fact_count"], 0);
-    run(&["rex", "memory", "approve", items[0]["id"].as_str().unwrap()]);
+    run(&["rex", "memory", "approve", lesson["id"].as_str().unwrap()]);
+    assert_eq!(
+        run(&["rex", "memory", "audit"])["coverage"]["with_source"],
+        1
+    );
     assert_eq!(run(&["stats"])["fact_count"], 1);
     capture();
     assert_eq!(run(&["rex", "memory", "audit"])["pending"], 2);

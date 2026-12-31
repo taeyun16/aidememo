@@ -22,6 +22,39 @@ struct Suggestion {
     created_at: u64,
     fact_type: FactType,
     summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_head: Option<String>,
+}
+
+// A checkout revision is a location hint, never proof of the decision.
+// Resolve only the registered project and avoid inheriting Git redirections.
+fn checkout_head(config: &Config, store: &Path, source: &str) -> Option<String> {
+    use crate::cmd::project::{workspace_source, workspace_source_at};
+    if workspace_source(config, store).as_deref() != Some(source) {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH")?)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["rev-parse", "--show-toplevel", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = std::str::from_utf8(&output.stdout).ok()?;
+    let mut lines = raw.lines();
+    let root = Path::new(lines.next()?).canonicalize().ok()?;
+    let sha = lines.next()?;
+    (lines.next().is_none()
+        && matches!(sha.len(), 40 | 64)
+        && sha.bytes().all(|b| b.is_ascii_hexdigit())
+        && workspace_source_at(config, store, &root).as_deref() == Some(source))
+    .then(|| sha.to_owned())
 }
 
 pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value> {
@@ -71,7 +104,7 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
         items.sort_by_key(|item| item.id);
         Ok(items)
     };
-    let publish = |fact_type, summary| -> Result<ulid::Ulid> {
+    let publish = |fact_type, summary, reference, git_head| -> Result<ulid::Ulid> {
         let id = ulid::Ulid::new();
         let item = Suggestion {
             id,
@@ -81,6 +114,8 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
             created_at: current_epoch_ms(),
             fact_type,
             summary,
+            reference,
+            git_head,
         };
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
         tmp.write_all(&serde_json::to_vec(&item)?)?;
@@ -90,29 +125,38 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
     // Never hold the review lock while waiting for stdin or a privacy provider.
     if capturing {
         let mut candidates = Vec::new();
-        for (kind, text) in capture::candidates()? {
+        for capture::Candidate {
+            kind,
+            summary: text,
+            reference,
+        } in capture::candidates()?
+        {
             let summary = screen_fact_content(text, &config.privacy)?;
-            if !summary.trim().is_empty() && !candidates.iter().any(|(_, s)| s == &summary) {
-                candidates.push((kind, summary));
+            if !summary.trim().is_empty() && !candidates.iter().any(|(_, s, _)| s == &summary) {
+                let reference = reference.filter(|r| {
+                    screen_fact_content(r.clone(), &config.privacy).is_ok_and(|v| v == *r)
+                });
+                candidates.push((kind, summary, reference));
             }
         }
         if candidates.is_empty() {
             return Ok(json!({"queued":0}));
         }
+        let head = checkout_head(config, store, &source);
         lock.lock()?;
         let known = aidememo_core::sqlite_store::SqliteStore::known_contents(
             store,
             &source,
-            candidates.iter().map(|(_, summary)| summary.as_str()),
+            candidates.iter().map(|(_, summary, _)| summary.as_str()),
         )?;
         let items = pending()?;
         let mut queued = 0;
-        for ((kind, summary), exists) in candidates.into_iter().zip(known) {
+        for ((kind, summary, reference), exists) in candidates.into_iter().zip(known) {
             if items.len() + queued >= 50 {
                 break;
             }
             if !exists && !items.iter().any(|s| s.summary == summary) {
-                publish(kind, summary)?;
+                publish(kind, summary, reference, head.clone())?;
                 queued += 1;
             }
         }
@@ -146,8 +190,9 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                 .map(FactType::parse)
                 .unwrap_or_else(|| aidememo_core::extract::infer_fact_type(&summary));
             ensure!(!matches!(kind, FactType::Unknown), "unknown fact type");
+            let head = checkout_head(config, store, &source);
             lock.lock()?;
-            let id = publish(kind, summary)?;
+            let id = publish(kind, summary, None, head)?;
             Ok(json!({"id":id.to_string(),"source_id":source,"pending":true}))
         }
         MemorySub::Audit => {
@@ -185,6 +230,7 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                 ..
             } = sub
             {
+                let reference = reference.or(item.reference);
                 if let Some(value) = &reference {
                     ensure!(
                         !value.trim().is_empty()

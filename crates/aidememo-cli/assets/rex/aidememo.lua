@@ -614,7 +614,9 @@ local function review_picker(ctx, args)
   local items, by_id = {}, {}
   for _, entry in ipairs(pending) do
     by_id[entry.id] = entry
-    items[#items+1] = {id=entry.id, title=entry.summary, subtitle=entry.source_id .. " · " .. entry.fact_type}
+    local subtitle = entry.source_id .. " · " .. entry.fact_type
+    if entry.reference then subtitle = subtitle .. " · " .. entry.reference end
+    items[#items+1] = {id=entry.id, title=entry.summary, subtitle=subtitle}
   end
   local selected = rex.ui.pick({title="AideMemo: Review Memory", items=items})
   local entry = selected and by_id[selected]
@@ -628,13 +630,21 @@ local function review_picker(ctx, args)
     choices[2].subtitle = "Eligible memories sync when connected"
     choices[#choices+1] = {id="local",title="Keep on this Mac",subtitle="Exclude this new fact from project sharing"}
   end
-  choices[#choices+1] = {id="cite",title="Save with reference…",subtitle="Attach a document or commit to this local record"}
+  if entry.reference then
+    local hint = "Reference · " .. entry.reference
+    choices[2].subtitle = choices[3] and ("Eligible memory syncs · " .. hint) or hint
+    if choices[3] then choices[3].subtitle = hint end
+  end
+  if entry.git_head then
+    choices[#choices+1] = {id="head",title="Use captured commit…",subtitle="Verify this revision first · " .. entry.git_head}
+  end
+  choices[#choices+1] = {id="cite",title=entry.reference and "Replace reference…" or "Save with reference…",subtitle="Attach a document or commit to this local record"}
   choices[#choices+1] = {id="discard",title="Discard suggestion",subtitle="No fact will be saved"}
   local action = rex.ui.pick({title="Review · " .. entry.source_id,items=choices})
   local reference
-  if action == "cite" then
+  if action == "cite" or action == "head" then
     local cancel
-    reference, cancel = prompt_if_empty(nil, {
+    reference, cancel = prompt_if_empty(action == "head" and entry.git_head or nil, {
       title="Evidence for " .. entry.source_id, placeholder="docs/adr.md#decision or git revision",confirm="Continue",
     })
     if not reference then return cancel end

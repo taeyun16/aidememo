@@ -35,7 +35,7 @@ local function exec(cmd,opts)
   elseif line:find("memory audit") then
     return reply({source_id="work",origin="workspace",pending=1,coverage={current=3,with_source=2,with_actor=1,replaced=1,pinned=0}})
   elseif line:find("memory pending") then
-    return reply({{id="q",summary="idea",source_id="work",fact_type="decision"}})
+    return reply({{id="q",summary="idea",source_id="work",fact_type="decision",reference="docs/adr.md",git_head=string.rep("a",40)}})
   elseif line:find("share status") then
     return reply({configured=true,role="client",selected=true,projects={"work"},current_project="work"})
   elseif line:find("rex hosts") then return reply({role="client"})
@@ -108,6 +108,8 @@ assert(invoke("prime_pane").block_id=="b")
 assert(calls[#calls]:find("wake --block b",1,true))
 assert(invoke("review_memory",{"q","local"}).id=="f")
 assert(calls[#calls]:find("approve --local-only q",1,true))
+assert(invoke("review_memory",{"q","head","approve"}).id=="f")
+assert(calls[#calls]:find("approve --source " .. string.rep("a",40) .. " q",1,true))
 assert(invoke("review_memory",{"q","cite","local"}).id=="f")
 assert(calls[#calls]:find("approve --local-only --source test q",1,true))
 assert(invoke("review_memory",{"q","cite","cancel"}).cancelled)

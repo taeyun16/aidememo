@@ -195,6 +195,8 @@ leaves the suggestion pending. Automatic capture recognizes bold labels such
 as `**Lesson:**` and `**교훈:**` and skips exact text already saved in the same source,
 including superseded records.
 
+For automatic reference capture, put a plain `Source:` or `근거:` line immediately after a labeled decision, lesson or error. Use a relative document or code path such as `docs/adr.md#utc` or a hexadecimal commit ID. The hook never opens that path. Review the attached reference before approving. To correct it, choose **Replace reference…** or pass `--source` at approval. A matching registered Git workspace also supplies its revision at suggestion time. Use **Use captured commit…** only after checking it. The revision alone does not establish evidence.
+
 ### Reviewed Stop hooks and local inbox profiles
 
 On Unix, use an installed binary and preview the profile change first.

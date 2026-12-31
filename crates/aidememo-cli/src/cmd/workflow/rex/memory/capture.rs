@@ -10,7 +10,42 @@ use std::{
     path::Path,
 };
 
-pub(super) fn candidates() -> Result<Vec<(FactType, String)>> {
+pub(super) struct Candidate {
+    pub kind: FactType,
+    pub summary: String,
+    pub reference: Option<String>,
+}
+
+// Only an adjacent explicit label may supply evidence. Never open the reference.
+fn labeled_reference(line: &str) -> Option<String> {
+    if line.starts_with("    ") || line.starts_with('\t') {
+        return None;
+    }
+    let (label, raw) = line.trim().split_once([':', '：'])?;
+    let value = raw.trim();
+    if !(label.eq_ignore_ascii_case("source") || label == "근거")
+        || value.len() > 512
+        || contains_local_secret(value)
+        || !value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_./#".contains(c))
+        || value.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    let path = value.split('#').next()?;
+    let commit = (7..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let document = path.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && matches!(
+                ext,
+                "md" | "mdx" | "txt" | "rst" | "toml" | "rs" | "py" | "ts" | "js" | "yaml" | "yml"
+            )
+    });
+    (commit || document).then(|| value.to_owned())
+}
+
+pub(super) fn candidates() -> Result<Vec<Candidate>> {
     let mut bytes = Vec::new();
     std::io::stdin().take(65537).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 65536, "Stop event exceeds 64 KiB");
@@ -28,7 +63,8 @@ pub(super) fn candidates() -> Result<Vec<(FactType, String)>> {
     let message = event["last_assistant_message"].as_str().unwrap_or_default();
     let mut items = Vec::new();
     let mut fence = None;
-    for raw in message.lines() {
+    let mut lines = message.lines().peekable();
+    while let Some(raw) = lines.next() {
         let line = raw.trim();
         if let Some(marker) = fence {
             if line.starts_with(marker) && line.trim_start_matches(marker).trim().is_empty() {
@@ -74,11 +110,15 @@ pub(super) fn candidates() -> Result<Vec<(FactType, String)>> {
             || body.len() > 1024
             || body.chars().any(char::is_control)
             || contains_local_secret(body)
-            || items.iter().any(|(_, text)| text == body)
+            || items.iter().any(|item: &Candidate| item.summary == body)
         {
             continue;
         }
-        items.push((kind, body.to_owned()));
+        items.push(Candidate {
+            kind,
+            summary: body.to_owned(),
+            reference: lines.peek().and_then(|line| labeled_reference(line)),
+        });
         if items.len() == 3 {
             break;
         }

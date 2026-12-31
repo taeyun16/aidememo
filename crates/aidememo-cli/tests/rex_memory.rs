@@ -384,3 +384,57 @@ fn audit_only_counts_the_write_scope_and_approved_references() {
     assert_eq!(coverage["replaced"], 1);
     assert_eq!(coverage["with_actor"], 0);
 }
+
+#[test]
+fn capture_revision_is_a_scoped_hint_and_does_not_claim_evidence() {
+    let f = Fixture::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &f.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(f.home.join("work"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    let commit = || {
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "test",
+        ])
+    };
+    commit();
+    let sha = git(&["rev-parse", "HEAD"]);
+    let item = f.json(&["rex", "memory", "suggest", "first"]);
+    commit();
+    let pending = f.json(&["rex", "memory", "pending"]);
+    assert_eq!(pending[0]["git_head"], sha);
+    assert!(pending[0]["reference"].is_null());
+    f.json(&["rex", "memory", "approve", item["id"].as_str().unwrap()]);
+    assert_eq!(
+        f.json(&["rex", "memory", "audit"])["coverage"]["with_source"],
+        0
+    );
+    let other = |args: &[&str]| {
+        let out = f
+            .cmd()
+            .env("AIDEMEMO_SOURCE_ID", "elsewhere")
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    other(&["rex", "memory", "suggest", "other"]);
+    assert!(other(&["rex", "memory", "pending"])[0]["git_head"].is_null());
+}
