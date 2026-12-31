@@ -54,9 +54,9 @@ rex config check
 rex config reload
 ```
 
-이제 커맨드 팔레트에 11개 액션(`aidememo_search`, `aidememo_remember`,
+이제 커맨드 팔레트에 12개 액션(`aidememo_search`, `aidememo_remember`,
 `aidememo_handoff_board`, `aidememo_session_canvas`, `aidememo_workspace`,
-`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`,
+`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`, `aidememo_agent_mcp`,
 `aidememo_project_share`, `aidememo_review_memory`, `aidememo_prime_pane`)과
 `watch`, `mcp-serve`, `pending review`용 `resume.trust.aidememo_*` 규칙이
 등록됩니다. `aidememo.lua`는 팔레트 액션에서 `aidememo`를 실행할 때

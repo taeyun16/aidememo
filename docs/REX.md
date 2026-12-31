@@ -62,6 +62,33 @@ Use **AideMemo: View Pane Memory** in any local terminal, including a busy
 agent pane. It reads the active project or tab without sending input.
 **Prime Current Agent Pane** sends a prompt. It does not reconnect MCP.
 
+Open **AideMemo: Check Agent MCP** in a local Codex or Claude pane,
+directly or through **View Pane Memory**. Once the observer sees a working
+agent become idle on macOS, it requests a desktop notice if the executable
+differs or no direct child was seen. An unchanged finding for the same
+process does not repeat. Check already idle panes manually. Visibility
+depends on macOS notification settings.
+
+```bash
+aidememo rex memory start
+aidememo --json rex memory connections
+aidememo rex memory connections --alerts off
+aidememo rex memory connections --alerts on
+```
+
+The notice setting covers all local panes using this store. A `current`
+image matches the installed executable. An `unobserved` child can be normal
+for daemon clients. Neither result establishes MCP responsiveness.
+
+When `ready` is true, the menu rechecks the process and idle state before
+showing instructions. If you need a new connection, confirm work has
+finished, save drafts and exit the agent normally. In the same directory
+and account, append `resume` (Codex) or `--resume` (Claude) to your usual
+launcher and choose the original conversation. Only a trusted Claude
+record matching the current process and directory can supply a conversation
+ID. Rex sends no input and closes no panes. Verify with the menu and an
+actual memory read after resuming.
+
 For a local store with tab isolation, run the following from the checkout
 after reloading the palette. The second command uses Python 3.9+.
 
@@ -484,7 +511,7 @@ so a remote selection cannot write to the local store.
 
 ### Lua Palette Actions
 
-`~/.config/rex/aidememo.lua` registers eleven Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
+`~/.config/rex/aidememo.lua` registers twelve Rex command-palette actions (and forwards `REX_BLOCK` on every invocation):
 
 | Action name | Purpose |
 |---|---|
@@ -495,6 +522,7 @@ so a remote selection cannot write to the local store.
 | `aidememo_workspace` | Open a 65/35 split with a shell on the left and canvas/board on the right |
 | `aidememo_tab_link` | Link another Rex Tab or unlink existing Tab links |
 | `aidememo_hosts` | Inspect cluster role, probe `rex hosts`, or run `rex sync` |
+| `aidememo_agent_mcp` | Check the local agent executable and see optional resume steps after a turn |
 | `aidememo_pane_context` | View recent memory and pending handoffs in the current pane |
 | `aidememo_project_share` | Inspect project sharing and pause, resume or sync |
 | `aidememo_review_memory` | Review suggestions and save or discard a selected item |

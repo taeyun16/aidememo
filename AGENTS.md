@@ -446,10 +446,11 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
 (**Host → Session → Tab → Pane**) using `REX_BLOCK` for live pane scoping:
 
 - `aidememo rex setup [--force]` — host bootstrap: installs `~/.config/rex/aidememo.lua`
-  (11 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
+  (12 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
   promotes default `store.path` to `~/.aidememo/store.sqlite` with
   `store.lock_retry_ms = 5000`, installs skills/MCP (`claude mcp add -s user`),
   and registers `SessionStart` hooks (`aidememo rex session-start`).
+- `aidememo rex memory connections` — inspect local Codex and Claude turn states and direct AideMemo executables. The Check Agent MCP palette action offers optional resume instructions when idle.
 - `$REX_BLOCK` scoping — with `rex.tab_isolation = true` (default), `REX_BLOCK`
   resolves `host_id::window_id` in `~/.aidememo/rex-sessions.json` so writes bind
   to the active tab's primary namespace (`rex-tab:<window_id>`) while reads

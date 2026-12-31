@@ -18,7 +18,7 @@ For the architecture and full multi-agent workflow guides, see
 
 | File | Purpose |
 |---|---|
-| `aidememo.lua` | Rex config module (`require("aidememo")`): resume trust rules + 11 palette actions. |
+| `aidememo.lua` | Rex config module (`require("aidememo")`): resume trust rules + 12 palette actions. |
 | `aidememo-events.lua` | `rex do` event script: watches `terminal.program_status_changed` and `terminal.child_exited` across sessions. |
 | `aidememo-memory.lua` | Embedded observer used by `aidememo rex memory start` for local pane metadata. |
 
@@ -91,6 +91,7 @@ or Lua installed to exercise all actions without opening windows or writing fact
 | `aidememo_workspace` | `AideMemo: Agent + Memory Split` | Opens a 65/35 horizontal split with a shell on the left and `session canvas` / `handoff board` on the right. |
 | `aidememo_tab_link` | `AideMemo: Link / Unlink Tab…` | Lists Rex Tabs across sessions and runs `aidememo rex link <window_id>` or `aidememo rex unlink --all`. |
 | `aidememo_hosts` | `AideMemo: Rex Hosts & Cluster…` | Inspects Rex cluster role/hosts, confirms a full bidirectional exchange (`aidememo rex sync`), or opens `rex hosts --probe` / `sessions` / `tabs`. |
+| `aidememo_agent_mcp` | `AideMemo: Check Agent MCP` | Checks the local agent, toggles after-turn notices and shows optional restart and resume steps when idle. |
 | `aidememo_pane_context` | `AideMemo: View Pane Memory` | Shows recent facts and handoffs for the local terminal without sending input. |
 | `aidememo_project_share` | `AideMemo: Project Sharing…` | Shows the pane's project and last exchange, pauses or resumes sharing, and offers manual sync on the client. |
 | `aidememo_review_memory` | `AideMemo: Review Memory…` | Reviews this scope's suggestions. Save, keep pending or discard. |

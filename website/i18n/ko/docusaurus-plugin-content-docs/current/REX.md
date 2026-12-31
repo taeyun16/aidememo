@@ -57,6 +57,19 @@ rex config reload
 
 작업 중인 에이전트 창에서도 **AideMemo: View Pane Memory**로 현재 프로젝트나 탭의 기억을 조회할 수 있습니다. 이 메뉴는 터미널에 입력을 보내지 않습니다. **Prime Current Agent Pane**은 에이전트에게 한 줄짜리 프롬프트를 보냅니다. MCP 설정을 새로 적용하려면 클라이언트의 재연결 기능을 사용하세요.
 
+**AideMemo: Check Agent MCP**는 현재 Mac의 Codex 또는 Claude 창에서 사용합니다. **View Pane Memory**에서도 열 수 있습니다. 관찰기를 시작한 뒤 작업 중이던 창이 유휴 상태로 바뀌면 macOS에서 실행 파일이 다르거나 직계 자식이 보이지 않을 때만 알림을 요청합니다. 같은 프로세스에서 같은 상태가 계속되면 반복하지 않습니다. 이미 유휴 상태인 창은 직접 확인하세요. 알림 표시는 macOS 설정에 따라 달라집니다.
+
+```bash
+aidememo rex memory start
+aidememo --json rex memory connections
+aidememo rex memory connections --alerts off
+aidememo rex memory connections --alerts on
+```
+
+알림 설정은 이 기기의 해당 저장소를 쓰는 모든 창에 적용됩니다. `current`는 실행 파일이 일치한다는 뜻입니다. `unobserved`는 직계 자식이 보이지 않는 경우로, 데몬을 사용하는 창에서는 정상일 수 있습니다. 실행 파일만으로 MCP 응답 여부는 알 수 없습니다.
+
+`ready`가 참이면 메뉴를 열 때 프로세스와 유휴 상태를 다시 확인합니다. 새 연결이 필요하면 작업 완료와 임시 입력 저장을 확인하고 에이전트만 정상 종료하세요. 같은 폴더와 계정에서 원래 실행 명령에 Codex는 `resume`, Claude는 `--resume`을 붙여 원래 대화를 선택하세요. Claude의 신뢰된 재개 기록이 현재 프로세스와 폴더에 일치할 때만 대화 ID를 표시합니다. Rex는 입력을 보내거나 창을 닫지 않습니다. 재개 후 메뉴와 실제 기억 조회로 확인하세요.
+
 로컬 저장소에서 탭 격리를 사용한다면 팔레트를 다시 불러온 뒤 저장소 체크아웃에서 다음 명령을 실행하세요. 두 번째 명령에는 Python 3.9 이상이 필요합니다.
 
 ```bash
@@ -334,7 +347,7 @@ rex do -s "$REX_BLOCK" -b "$REX_BLOCK" aidememo_pane_context json=true --json
 
 ### Lua 팔레트 액션
 
-`~/.config/rex/aidememo.lua`는 11개의 Rex 커맨드 팔레트 액션을 등록하며 모든 호출에 `REX_BLOCK`을 전달합니다.
+`~/.config/rex/aidememo.lua`는 12개의 Rex 커맨드 팔레트 액션을 등록하며 모든 호출에 `REX_BLOCK`을 전달합니다.
 
 | 액션 이름 | 용도 |
 |---|---|
@@ -345,6 +358,7 @@ rex do -s "$REX_BLOCK" -b "$REX_BLOCK" aidememo_pane_context json=true --json
 | `aidememo_workspace` | 왼쪽 셸, 오른쪽 캔버스/보드로 65/35 분할 레이아웃을 엽니다 |
 | `aidememo_tab_link` | 다른 Rex 탭을 연결하거나 기존 탭 연결을 해제합니다 |
 | `aidememo_hosts` | 클러스터 역할 확인, `rex hosts` 프로브, `rex sync` 실행을 수행합니다 |
+| `aidememo_agent_mcp` | 로컬 에이전트의 MCP 실행 파일을 확인하고 턴 종료 후 재개 방법을 봅니다 |
 | `aidememo_pane_context` | 현재 패인의 최근 기억과 대기 중인 인수인계를 확인합니다 |
 | `aidememo_project_share` | 프로젝트 공유 상태를 확인하고 일시정지, 재개, 수동 동기화를 실행합니다 |
 | `aidememo_review_memory` | 제안을 검토한 뒤 선택한 항목을 저장하거나 버립니다 |

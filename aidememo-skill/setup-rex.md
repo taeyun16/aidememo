@@ -53,9 +53,9 @@ rex config check
 rex config reload
 ```
 
-This adds eleven command-palette actions (`aidememo_search`, `aidememo_remember`,
+This adds twelve command-palette actions (`aidememo_search`, `aidememo_remember`,
 `aidememo_handoff_board`, `aidememo_session_canvas`, `aidememo_workspace`,
-`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`,
+`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`, `aidememo_agent_mcp`,
 `aidememo_project_share`, `aidememo_review_memory`, `aidememo_prime_pane`) and
 `resume.trust.aidememo_*` rules for `watch`, `mcp-serve`, and `pending review`.
 `aidememo.lua` forwards `REX_BLOCK` when running `aidememo` from palette actions
