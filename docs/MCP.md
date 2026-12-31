@@ -153,6 +153,8 @@ For a short opening prompt, call `aidememo_context` with a topic and the options
 {"topic":"Rex","format":"text","limit":5,"preview_chars":120,"max_chars":1500}
 ```
 
+For Korean technical questions, lexical search keeps the original words, recognizes particles attached to names such as PostgreSQL, and adds up to 16 terms from a small local engineering glossary. For example, 백업 can also find backup. This works with `bm25_only` and the lexical part of hybrid search. The embedding model still receives the original question. With multiple result slots, hybrid fusion keeps the best lexical hit if it matches English terms for at least two distinct glossary concepts. This fallback can use the last slot.
+
 ## Recommended agent pattern
 
 At the start of a ticket:

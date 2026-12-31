@@ -4,6 +4,7 @@
 //! persistent FTS5 (`unicode61` + `trigram` + short-query fallback), and
 //! read-only SQL analytics.
 
+pub(crate) mod korean;
 pub mod migrate;
 mod ops;
 mod relations;
