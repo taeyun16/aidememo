@@ -54,11 +54,17 @@ aidememo --store /absolute/project/_meta/wiki.sqlite mcp-install \
 저장소를 `store.lock_retry_ms = 5000`이 적용된 `~/.aidememo/store.sqlite`로
 승격할 수 있습니다.
 
-`aidememo mcp`가 명시적인 `AIDEMEMO_SOURCE_ID`나 도구 `source_id` 없이 Rex
-패인(`REX_BLOCK`) 안에서 실행되면, 쓰기는 자동으로 `rex-tab:<window_id>`에
-고정하고 읽기는 연결된 탭/세션 네임스페이스를 `|`로 합쳐 조회하며, 세션이
-바인딩된 경우 `aidememo_fact_add` / `aidememo_fact_add_many`에 `session_id`를
-자동 연결합니다. `rex.role = "client"` 상태에서 Primary에 연결할 수 있으면
+Rex 패인(`REX_BLOCK`)에서 `aidememo mcp`를 시작하면 명시한 `source_id`나
+`AIDEMEMO_SOURCE_ID`가 우선합니다. 세션 바인딩 또는 탭 연결이 없으면 같은 저장소에서
+경로가 일치하는 가장 깊은 작업 폴더나 워크트리의 프로젝트가 출처가 됩니다.
+기본 쓰기 범위는 `rex-tab:<window_id>`입니다. 연결된 탭의 읽기 범위는 `|`로 합치며,
+세션이 바인딩된 경우 `aidememo_fact_add`와 `aidememo_fact_add_many`에 `session_id`를 연결합니다.
+
+Unix에서 `aidememo mcp --shared enable`로 로컬 모델 워커를 공유할 수 있습니다.
+`aidememo rex share status`는 별도로 설정한 두 머신의 프로젝트 교환 상태를 보여 줍니다.
+[운영 안내](OPERATIONS.md)와 [Rex 설정](REX.md)을 참고하세요.
+
+`rex.role = "client"` 상태에서 Primary에 연결할 수 있으면
 stdio `tools/call` 요청(로컬 `topology` 및 `hosts` 조회 제외)은 Primary HTTP
 MCP 엔드포인트로 자동 전달됩니다.
 
@@ -139,6 +145,14 @@ backend port에 대한 직접 접근을 제한하세요.
 | `aidememo_profile_export` | 간결한 읽기 전용 프로젝트 프로필이 필요할 때 |
 | `aidememo_fact_add` | 새 팩트 하나를 배웠을 때 |
 | `aidememo_fact_add_many` | 여러 팩트를 배워 배치로 기록해야 할 때 |
+
+짧은 시작 프롬프트에는 다음과 같이 주제와 출력 옵션을 지정해 `aidememo_context`를 호출합니다. 텍스트는 주제 검색 결과부터 표시하고 같은 기록 ID를 한 번만 보여 줍니다. 글자 제한은 생략 표시까지 포함한 유니코드 문자 수이며 토큰 수와 다릅니다. 어휘 검색만 사용하려면 `bm25_only: true`를 추가합니다. 전체 ID와 메타데이터가 필요하면 기본 JSON 형식을 사용합니다.
+
+```json
+{"topic":"Rex","format":"text","limit":5,"preview_chars":120,"max_chars":1500}
+```
+
+한국어 기술 질문은 어휘 검색에서 원문을 유지하고 PostgreSQL 같은 이름에 붙은 조사를 인식합니다. 로컬 기술 용어집과 조사 분리를 통해 최대 16개 단어를 추가합니다. 예를 들어 백업으로 backup도 찾습니다. `bm25_only` 및 하이브리드 검색의 어휘 검색 단계에 적용하며, 임베딩 모델에는 원래 질문을 전달합니다. 결과를 두 개 이상 요청한 경우 용어집의 서로 다른 개념 두 개 이상과 일치하는 어휘 검색 1위가 순위 합산에서 탈락하면 마지막 자리에 표시합니다.
 
 ## 권장 에이전트 패턴
 

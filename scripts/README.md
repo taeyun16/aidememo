@@ -10,6 +10,7 @@ adding scratch note files.
 |---|---|
 | `ci-local.sh` | Local CI parity with one top-level timed summary: public portability, fmt, clippy, docs, first-run workflow demo, SDK promotion check, and tests. Use `ci-local.sh demo` for just the workflow onboarding smoke or `ci-local.sh sdk` for just the SDK wording/parity gate. |
 | `aidememo-handoff` | Private [Regent receiver](../docs/HANDOFF.md#private-regent-receiver-over-rex) over a Unix socket. Run without arguments in a terminal to choose an assignment by number. Use `recent` to check the latest reports after reconnecting. |
+| `rex-connections.py` | [Compare Rex pane scopes and fresh MCP reads](../docs/REX.md#check-existing-connections-after-an-upgrade) and identify running AideMemo executables after upgrades. |
 | `test-regent-handoff.py` | Run with the path to a built AideMemo CLI to check receiver isolation, result delivery and retries after a disconnect in a temporary store. |
 | `demo-workflow.sh` | Zero-token first-run demo: seeds a temp store, starts a sparse ticket, and verifies decision + lesson + error context. |
 | `openai_check.sh` | Quick OpenAI-compatible API smoke. |
@@ -56,6 +57,7 @@ adding scratch note files.
 
 | Script | Purpose |
 |---|---|
+| `rex-share-launchd.py` | Preview or install user agents for [Rex project sharing](../docs/REX.md#share-selected-projects-between-two-trusted-machines) on macOS. Use `--apply` to install or `--remove --apply` to unload. |
 | `install.sh` | One-line installer used by README. Downloads the matching macOS/Linux release archive, verifies `SHA256SUMS`, and installs the CLI without requiring Rust. |
 | `prepare-continuity-demo.sh` | Recreate the deterministic Hermes to Codex to Claude Code project-memory handoff used by the cross-agent continuity recording guide. |
 | `setup-hermes-test-env.sh` | Create an isolated Hermes profile for plugin smoke tests. |

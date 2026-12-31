@@ -23,11 +23,13 @@ struct PendingHandoffSummary {
     target_rex_tab: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct RecentFactSummary {
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub(super) struct RecentFactSummary {
     id: String,
     fact_type: String,
     preview: String,
+    #[serde(default)]
+    observed_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +43,7 @@ struct SessionStartPayload {
     scope: ResolvedRexScope,
     pending_handoffs: Vec<PendingHandoffSummary>,
     recent_facts: Vec<RecentFactSummary>,
+    memory_cache_hit: bool,
 }
 
 /// Returns `(shared_skill_installed, claude_hook_installed, codex_hook_installed)`.
@@ -100,6 +103,31 @@ pub fn codex_hooks_path(home: &Path) -> PathBuf {
         .join("hooks.json")
 }
 
+/// Only conventional per-user profile names are safe to use as local routing hints.
+/// Custom directories need an explicit alias. Never expose arbitrary path components.
+pub(crate) fn profile_actor(agent: &str, settings: &Path) -> Option<String> {
+    let dir = settings.parent()?;
+    if dir.parent()? != rex_home_dir().ok()? {
+        return None;
+    }
+    let name = dir.file_name()?.to_str()?.strip_prefix('.')?;
+    let suffix = name.strip_prefix(agent)?;
+    suffix
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| name.to_owned())
+}
+
+fn inbox_hint(agent: &str) -> Option<String> {
+    let home = rex_home_dir().ok()?;
+    let path = match agent {
+        "codex" => codex_hooks_path(&home),
+        "claude" => claude_settings_path(&home),
+        _ => return clean_opt(Some(agent)),
+    };
+    profile_actor(agent, &path)
+}
+
 pub(super) fn run_session_start(
     store_path: &Path,
     config: &Config,
@@ -113,12 +141,26 @@ pub(super) fn run_session_start(
     if !in_rex_pane && !json {
         return Ok(String::new());
     }
-    let scope = resolve_rex_scope(store_path, config);
-    let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID").or_else(|| clean_opt(agent.as_deref()));
-    let (pending_handoffs, recent_facts) = if store_path.is_file() {
-        collect_pane_context(store_path, config, &scope, actor_hint.as_deref())
+    let mut scope = resolve_rex_scope(store_path, config);
+    if let Some(source) = env_nonempty("AIDEMEMO_SOURCE_ID") {
+        scope.write_source_id = aidememo_core::types::primary_write_source_id(Some(&source));
+        scope.read_source_id =
+            aidememo_core::types::join_source_scopes(Some(&source), std::iter::empty());
+        scope.linked_sources.clear();
+    }
+    let actor_hint = env_nonempty("AIDEMEMO_ACTOR_ID")
+        .or_else(|| env_nonempty("AIDEMEMO_INBOX_ACTOR"))
+        .or_else(|| agent.as_deref().and_then(inbox_hint));
+    let (pending_handoffs, recent_facts, memory_cache_hit) = if store_path.is_file() {
+        collect_pane_context(
+            store_path,
+            config,
+            &scope,
+            actor_hint.as_deref(),
+            agent.as_deref(),
+        )
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), false)
     };
     let payload = SessionStartPayload {
         ok: true,
@@ -129,6 +171,7 @@ pub(super) fn run_session_start(
         scope,
         pending_handoffs,
         recent_facts,
+        memory_cache_hit,
     };
     if json {
         return to_pretty_json(&payload, "rex session-start");
@@ -153,6 +196,7 @@ fn format_disabled_session_start(
         scope: ResolvedRexScope::default(),
         pending_handoffs: Vec::new(),
         recent_facts: Vec::new(),
+        memory_cache_hit: false,
     };
     to_pretty_json(&payload, "rex session-start")
 }
@@ -162,15 +206,23 @@ fn collect_pane_context(
     config: &Config,
     scope: &ResolvedRexScope,
     actor_hint: Option<&str>,
-) -> (Vec<PendingHandoffSummary>, Vec<RecentFactSummary>) {
+    agent: Option<&str>,
+) -> (Vec<PendingHandoffSummary>, Vec<RecentFactSummary>, bool) {
+    let cached = super::memory::cached(store_path, scope, agent);
     let mut cfg = config.clone();
     cfg.store.lock_retry_ms = cfg.store.lock_retry_ms.max(500);
     let Ok(wiki) = AideMemo::open(store_path, cfg) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     let handoffs = collect_pane_handoffs(&wiki, scope, actor_hint);
-    let facts = collect_tab_facts(&wiki, scope);
-    (handoffs, facts)
+    if let Some(facts) = cached {
+        return (handoffs, facts, true);
+    }
+    (
+        handoffs,
+        collect_tab_facts(&wiki, scope).unwrap_or_default(),
+        false,
+    )
 }
 
 fn collect_pane_handoffs(
@@ -233,21 +285,22 @@ fn handoff_matches_pane(
     actor_matches || source_matches
 }
 
-fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFactSummary> {
+pub(super) fn collect_tab_facts(
+    wiki: &AideMemo,
+    scope: &ResolvedRexScope,
+) -> Result<Vec<RecentFactSummary>, AideMemoError> {
     let Some(source) = scope
         .read_source_id
         .clone()
         .or_else(|| scope.write_source_id.clone())
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(mut facts) = wiki.fact_list(FactListOpts {
+    let mut facts = wiki.fact_list(FactListOpts {
         source_id: Some(source),
         current_only: true,
         ..Default::default()
-    }) else {
-        return Vec::new();
-    };
+    })?;
     // fact_list returns oldest first. Rank the scoped set before truncating.
     let pinned = facts
         .iter()
@@ -267,7 +320,7 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
         );
         std::cmp::Reverse((high_signal, f.observed_at.unwrap_or(f.created_at)))
     });
-    pinned
+    Ok(pinned
         .into_iter()
         .chain(facts)
         .take(3)
@@ -275,8 +328,9 @@ fn collect_tab_facts(wiki: &AideMemo, scope: &ResolvedRexScope) -> Vec<RecentFac
             id: f.id.to_string(),
             fact_type: f.fact_type.to_string(),
             preview: single_line_preview(&f.content, 90, "..."),
+            observed_at: Some(f.observed_at.unwrap_or(f.created_at)),
         })
-        .collect()
+        .collect())
 }
 
 fn format_session_start_text(payload: &SessionStartPayload) -> String {
@@ -315,12 +369,24 @@ fn format_session_start_text(payload: &SessionStartPayload) -> String {
     if !payload.recent_facts.is_empty() {
         lines.push("  recent_tab_memory:".to_string());
         for f in &payload.recent_facts {
-            lines.push(format!("    - [{}] {}: {}", f.fact_type, f.id, f.preview));
+            let date = f
+                .observed_at
+                .and_then(|ms| i64::try_from(ms).ok())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| format!(" ({} UTC)", t.format("%Y-%m-%d")))
+                .unwrap_or_default();
+            lines.push(format!(
+                "    - [{}] {}{date}: {}",
+                f.fact_type, f.id, f.preview
+            ));
         }
     }
     lines.push(
-        "Use `aidememo_context` / `aidememo_handoff_inbox` (or `aidememo handoff inbox` / `aidememo rex tabs` / `aidememo rex hosts --probe`)."
+        "For prior decisions use `aidememo_context` (topic, text, limit 3, max_chars 1200) and verify against current code. For assignments use `aidememo_handoff_inbox`."
             .to_string(),
     );
+    if s.write_source_id.is_some() {
+        lines.push("For a new, verified, reusable project finding, queue at most one `aidememo_memory_suggest` (or `aidememo rex memory suggest`) with evidence for review. Skip routine updates, private data and duplicates.".into());
+    }
     lines.join("\n")
 }

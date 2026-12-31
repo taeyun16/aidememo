@@ -200,6 +200,15 @@ impl AideMemo {
         resolved
     }
 
+    /// Detect external commits on a long-lived read connection. Compare values
+    /// only on this same handle. Writes through this handle do not increment it.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot read its data version.
+    pub fn data_version(&self) -> Result<i64> {
+        self.store.read().data_version()
+    }
+
     /// Execute a read-only SQL analytics query against the SQLite store.
     ///
     /// # Errors
@@ -926,6 +935,21 @@ impl AideMemo {
         let mut store = self.store.write();
         let mut cold_store = cold.store.write();
         store.fact_archive_to(&mut cold_store, &hot_ids)
+    }
+
+    /// Link two current facts in the same source only if both still match
+    /// the caller's snapshots. A pinned predecessor is always protected.
+    ///
+    /// # Errors
+    /// Returns an error if either fact is missing or the transaction fails.
+    pub fn supersede_if_unchanged(
+        &self,
+        previous: &types::FactRecord,
+        replacement: &types::FactRecord,
+    ) -> Result<bool> {
+        self.store
+            .write()
+            .supersede_if_unchanged(previous, replacement)
     }
 
     /// Mark `old_id` as superseded by `new_id`. Sets `old.superseded_at = now`

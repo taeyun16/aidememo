@@ -428,8 +428,8 @@ impl FactType {
     }
 }
 
-/// Fact record stored in redb.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Persisted fact record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FactRecord {
     /// Canonical ID (ULID).
     pub id: FactId,

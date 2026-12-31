@@ -543,6 +543,11 @@
           "default": 10,
           "description": "Max topic search hits"
         },
+        "bm25_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use lexical search for this topic without loading an embedding model."
+        },
         "pinned_limit": {
           "type": "number",
           "default": 10
@@ -571,7 +576,7 @@
             "text"
           ],
           "default": "full",
-          "description": "full = JSON envelope (4 sections, full metadata). text = sectioned markdown summary (~3-4× smaller, drops timestamps + entity metadata, keeps last-6 ULID for follow-up aidememo_fact_get). Use text for opening-turn prompt injection, full for downstream parsing."
+          "description": "Use text for a deduplicated prompt with ranked topic matches first. Use full for structured JSON and complete fact IDs."
         },
         "preview_chars": {
           "type": "number",
@@ -580,7 +585,7 @@
         },
         "max_chars": {
           "type": "number",
-          "description": "Hard cap on text output. When set, trims sections back-to-front (topic > recent > personalisation > pinned). Only honoured for format=text."
+          "description": "Maximum Unicode characters including any truncation marker, only for format=text. Try 1500 with limit=5 and preview_chars=120. Ranked matches precede general memory."
         }
       }
     }
@@ -817,7 +822,7 @@
   },
   {
     "name": "aidememo_handoff_inbox",
-    "description": "Pull assignments addressed to this account/installation alias, record external-worker liveness, derive a small work view, or acknowledge and return a linked result fact. Records only point to tracked sessions; there are no topics, offsets, consumer groups, retries, or copied message payloads. Hermes Kanban remains the canonical lifecycle when linked. Local mode uses actor_id or AIDEMEMO_ACTOR_ID.",
+    "description": "Pull assignments addressed to this account/installation alias, record external-worker liveness, derive a small work view, or acknowledge and return a linked result fact. Records only point to tracked sessions; there are no topics, offsets, consumer groups, retries, or copied message payloads. Hermes Kanban remains the canonical lifecycle when linked. Use actor_id or AIDEMEMO_ACTOR_ID. Local Rex stdio also accepts the installed AIDEMEMO_INBOX_ACTOR for list and outbox only.",
     "inputSchema": {
       "type": "object",
       "properties": {

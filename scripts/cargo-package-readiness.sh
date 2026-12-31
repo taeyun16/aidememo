@@ -201,6 +201,7 @@ required = {
     "assets/aidememo-skill/REFERENCE.md",
     "assets/rex/aidememo.lua",
     "assets/rex/aidememo-events.lua",
+    "assets/rex/aidememo-memory.lua",
 }
 missing = sorted(required - listed)
 if missing:

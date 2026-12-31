@@ -159,6 +159,25 @@ fn inject_rex_tool_defaults(req_val: &mut Value, store_path: &Path, config: &Con
     {
         arguments.insert(field.into(), Value::String(actor));
     }
+    // An installer hint is only for local, scoped mailbox reads. It must never
+    // authorize transitions, stamp facts, or be forwarded to a remote Primary.
+    if tool_name == "aidememo_handoff_inbox"
+        && config.rex.role == "local"
+        && crate::rex_tty::env_nonempty("AIDEMEMO_PRIMARY_URL").is_none()
+        && rex_scope.window_id.is_some()
+        && let Some(source) = rex_scope.read_source_id
+        && matches!(
+            arguments.get("action").and_then(Value::as_str),
+            None | Some("list" | "outbox")
+        )
+        && is_missing_or_blank(arguments.get("actor_id"))
+        && let Some(actor) = crate::rex_tty::env_nonempty("AIDEMEMO_INBOX_ACTOR")
+    {
+        if is_missing_or_blank(arguments.get("source_id")) {
+            arguments.insert("source_id".into(), Value::String(source));
+        }
+        arguments.insert("actor_id".into(), Value::String(actor));
+    }
     if (fact_write
         || (tool_name == "aidememo_handoff" && is_missing_or_blank(arguments.get("session"))))
         && is_missing_or_blank(arguments.get("session_id"))
@@ -223,6 +242,49 @@ fn handle_jsonrpc_line(
         return None;
     }
 
+    // Review suggestions belong to this local proxy. Never pass the summary to
+    // a Primary, an HTTP client, or the context-free shared worker.
+    #[cfg(unix)]
+    {
+        use crate::cmd::rex::memory;
+        use serde_json::json;
+        let method = req_val["method"].as_str();
+        let name = "aidememo_memory_suggest";
+        if method == Some("tools/list") && memory::local_review(config) {
+            let mut tools = serde_json::to_value(crate::cmd::mcp_tools::list_tools()).ok()?;
+            tools.as_array_mut()?.push(json!({
+                "name":name,
+                "description":"Queue one durable verified finding for human review in this local Rex pane's write scope. No automatic approval or sharing. Skip routine progress and secrets. Check status for queued, duplicate, known or full.",
+                "inputSchema":{"type":"object","additionalProperties":false,
+                  "properties":{
+                    "summary":{"type":"string","description":"One line, at most 1024 UTF-8 bytes. Include the condition and verified outcome."},
+                    "fact_type":{"type":"string","enum":["decision","lesson","error","convention","pattern"]},
+                    "source":{"type":"string","description":"Checked relative document or code path or Git commit ID. Omit if uncertain."}
+                  },"required":["summary","fact_type"]}
+            }));
+            return serde_json::to_value(JsonRpcResponse::success(
+                req_val["id"].clone(),
+                json!({"tools":tools}),
+            ))
+            .ok();
+        }
+        if method == Some("tools/call") && req_val["params"]["name"] == name {
+            if req_val["id"].is_null() {
+                return None;
+            }
+            let result = memory::suggest(req_val["params"]["arguments"].take(), store_path, config);
+            let failed = result.is_err();
+            let text = match result {
+                Ok(v) => v.to_string(),
+                Err(e) => e.to_string(),
+            };
+            return serde_json::to_value(JsonRpcResponse::success(
+                req_val["id"].clone(),
+                json!({"isError":failed,"content":[{"type":"text","text":text}]}),
+            ))
+            .ok();
+        }
+    }
     if req_val.get("method").and_then(Value::as_str) == Some("tools/call") {
         inject_rex_tool_defaults(&mut req_val, store_path, config);
         let tool = req_val

@@ -200,11 +200,19 @@ pub fn resolve_rex_session_fallback(expected_store: &Path) -> Option<RexSessionB
 }
 
 pub fn resolve_rex_scope(store_path: &Path, config: &Config) -> ResolvedRexScope {
-    let mut scope = tab_scope(store_path, config);
+    with_workspace(tab_scope(store_path, config), || {
+        crate::cmd::project::workspace_source(config, store_path)
+    })
+}
+
+pub(super) fn with_workspace(
+    mut scope: ResolvedRexScope,
+    workspace: impl FnOnce() -> Option<String>,
+) -> ResolvedRexScope {
     // A bound session retains its original source and explicit links.
     if scope.session_id.is_none()
         && scope.linked_sources.is_empty()
-        && let Some(source) = crate::cmd::project::workspace_source(config, store_path)
+        && let Some(source) = workspace()
     {
         scope.write_source_id = Some(source.clone());
         scope.read_source_id = Some(source);
@@ -228,9 +236,18 @@ fn tab_scope(store_path: &Path, config: &Config) -> ResolvedRexScope {
     else {
         return ResolvedRexScope::default();
     };
+    scope_for_location(store_path, config, &registry, loc)
+}
+
+pub(super) fn scope_for_location(
+    store_path: &Path,
+    config: &Config,
+    registry: &RexSessionRegistry,
+    loc: RexLocation,
+) -> ResolvedRexScope {
     let allow_any_store = config.rex.role.eq_ignore_ascii_case("client");
     let binding =
-        resolve_binding_for_store(&registry, &binding_key(&loc), store_path, allow_any_store);
+        resolve_binding_for_store(registry, &binding_key(&loc), store_path, allow_any_store);
     let write_source_id = binding
         .as_ref()
         .and_then(|b| clean_opt(b.source_id.as_deref()))

@@ -45,7 +45,7 @@
 |---|---|---|
 | **실행 평면 (Execution Plane)** | [**Rex**](https://www.superlogical.com/rex) (`>= 1.0.1`) | 4계층 토폴로지(`Host -> Session -> Tab -> Pane`), `OSC 7501` 상태 배지, `OSC 7577` 세션 복원, Lua 커맨드 팔레트(`plugins/rex`), 라이브 패인 깨우기(`rex send`). |
 | **메모리 + 포인터 평면** | **AideMemo** (`aidememo`) | 임베디드 SQLite 3.51 WAL 저장소(`aidememo-core`), FTS5 BM25 + JSONB 분석 + 선택형 HNSW, 시간 유효성(`as_of` / `supersede`), CAS(compare-and-swap) 핸드오프 포인터. |
-| **코딩 에이전트** | Claude Code, Codex, Antigravity, Hermes, pi, Cursor, OpenClaw, OpenCode | 29개 MCP 도구(stdio/HTTP), `aidememo-agent-sdk`(Python), CLI(47개 명령, 103개 하위 명령), 또는 Python/Node 네이티브 바인딩으로 메모리를 읽고 기록합니다. |
+| **코딩 에이전트** | Claude Code, Codex, Antigravity, Hermes, pi, Cursor, OpenClaw, OpenCode | 29개 MCP 도구(stdio/HTTP), `aidememo-agent-sdk`(Python), CLI(47개 명령, 105개 하위 명령), 또는 Python/Node 네이티브 바인딩으로 메모리를 읽고 기록합니다. |
 
 > **범위 경계:** 고수준 **플리트 제어(Fleet Control)**(큐, 리스, 재시도, 보드
 > 정책)는 **AideMemo 위**에 위치합니다. 기본 메모리 루프는 **외부 LLM API**를
@@ -79,11 +79,6 @@ aidememo handoff run --via rex codex-two
 aidememo rex hosts --probe
 aidememo handoff send reviewer --rex-host auto --rex-session Future --rex-spawn window --with-patch \
   --focus "여유 호스트에서 통합 테스트 실행" --done-when "모든 테스트 통과 및 팩트 기록"
-
-# Primary / Client 멀티 호스트 SQLite WAL 클러스터 동기화
-aidememo rex promote --port 3030 --rex-host primary-box
-aidememo rex join --rex-host primary-box --port 3030 --tunnel --token-file ~/.aidememo/primary.token
-aidememo rex sync
 ```
 
 커맨드 팔레트, git worktree 격리, CAS claim 토큰, 멀티 호스트 클러스터 구성은
@@ -102,6 +97,16 @@ CLI와 stdio MCP에서 출처를 지원하는 작업은 현재 경로를 포함�
 등록한 작업 디렉터리의 출처로 검색·질의·목록을 조회할 때는 현재 기록이 기본입니다.
 교체된 기록도 보려면 MCP에서 `current_only: false`를 지정하세요.
 `aidememo project remove my-app`으로 기록을 유지한 채 연결을 해제할 수 있습니다.
+
+### 두 머신에서 프로젝트 기억 공유하기
+
+AideMemo 0.3.0 이상에서 `aidememo rex --help`에 `memory`와 `share`가 있는지 확인하세요.
+Rex의 **View Pane Memory**에서 현재 범위를 보고 **Review Memory…**에서 제안을 검토합니다.
+**Project Sharing…** 또는 `aidememo rex share status`에서 최근 교환을 확인합니다.
+
+[두 머신 설정](docs/REX.md#share-selected-projects-between-two-trusted-machines)을 마친 뒤
+클라이언트의 `aidememo rex share sync`는 양쪽에서 선택한 프로젝트의 결정·교훈·규칙을 기본으로 교환합니다.
+`aidememo rex sync`는 전체 저장소의 변경을 양방향으로 전송하며 프로젝트 필터를 적용하지 않습니다.
 
 ## 설치
 
@@ -126,11 +131,9 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> **릴리스 경계:** [`v0.2.1`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.1)은
-> 독립 실행형 CLI 아카이브(`scripts/install.sh`), `crates.io`, `PyPI`, `npm`을
-> 통해 SQLite 3.51 WAL, Rex 4계층 토폴로지, CAS 핸드오프를 배포합니다.
-> [`Unreleased`](CHANGELOG.md)에 추가되는 최신 `main` 기능만 체크아웃
-> (`cargo install --path crates/aidememo-cli`)으로 빌드하세요.
+> 업데이트 후 `aidememo --version`으로 버전을 확인하세요. Rex의 **Check Agent MCP**에서
+> 기존 연결을 확인하고, 구버전을 사용하는 세션은 현재 턴이 끝난 뒤 재개하세요.
+> 자세한 내용은 [Rex 가이드](docs/REX.md)와 [변경 이력](CHANGELOG.md)을 참조하세요.
 
 ## 빠른 시작 및 에이전트 설정
 
@@ -139,6 +142,7 @@ npm install aidememo-napi
 ```bash
 scripts/demo-workflow.sh            # 임시 저장소 시드 후 티켓 컨텍스트 복구 검증
 
+mkdir -p ./my-wiki
 aidememo init ./my-wiki
 aidememo fact add "Use Redis Cluster for cache HA" --type decision --entities Redis,Cache
 aidememo query "Redis cache" --bm25-only
@@ -225,7 +229,7 @@ MLX Privacy Filter)는 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 및
 | 구성 요소 | 경로 | 역할 |
 |---|---|---|
 | `aidememo-core` | `crates/aidememo-core` | SQLite 3.51 WAL 저장소, FTS5 BM25, JSONB 분석, HNSW, 그래프, CAS 핸드오프 원장 |
-| `aidememo-cli` | `crates/aidememo-cli` | CLI(47개 명령, 103개 하위 명령), Rex 통합, stdio & HTTP MCP(29개 도구) |
+| `aidememo-cli` | `crates/aidememo-cli` | CLI(47개 명령, 105개 하위 명령), Rex 통합, stdio & HTTP MCP(29개 도구) |
 | `aidememo-python` / `aidememo-napi` | `crates/aidememo-{python,napi}` | 인프로세스 Python(PyO3) 및 Node.js(N-API) 네이티브 바인딩 |
 | `aidememo-agent-sdk` | `packages/aidememo-agent-sdk` | Python 조합 SDK(`Memory.open`, `search_rows`, handoff, `aidememo-worker-lane`) |
 | `plugins/{rex,claude,hermes}` | `plugins/` | Rex Lua 모듈/이벤트, Claude Code 플러그인, Hermes Kanban 브리지 플러그인 |

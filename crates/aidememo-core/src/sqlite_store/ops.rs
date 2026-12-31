@@ -370,12 +370,13 @@ pub(crate) fn fts_search_conn(
         .copied()
         .filter(|t| !is_fts_stopword(t))
         .collect();
-    let terms = if filtered_terms.is_empty() {
+    let mut terms = if filtered_terms.is_empty() {
         raw_terms
     } else {
         filtered_terms
     };
 
+    super::korean::expand(&mut terms);
     if !terms.is_empty() {
         let fts_query = terms
             .iter()

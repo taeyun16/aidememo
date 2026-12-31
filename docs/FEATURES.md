@@ -91,7 +91,7 @@ python3 scripts/docs-site-e2e.py
 | Profile artifacts | `aidememo profile export` |
 | Auth | `aidememo auth generate`, `aidememo auth login`, `aidememo auth logout`, `aidememo auth list` |
 | Analytics | `aidememo analytics rebuild`, `aidememo analytics stats`, `aidememo analytics query`, `aidememo analytics report` |
-| Rex terminal | `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
+| Rex terminal | `aidememo rex memory`, `aidememo rex share`, `aidememo rex status`, `aidememo rex bind`, `aidememo rex unbind`, `aidememo rex wake`, `aidememo rex setup`, `aidememo rex session-start`, `aidememo rex sessions`, `aidememo rex tabs`, `aidememo rex move-tab`, `aidememo rex link`, `aidememo rex unlink`, `aidememo rex hosts`, `aidememo rex promote`, `aidememo rex join`, `aidememo rex leave`, `aidememo rex sync` |
 
 ## MCP tools
 

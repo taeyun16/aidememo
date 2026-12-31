@@ -365,8 +365,8 @@ mod semantic {
             config,
             &bm25_results,
             Some(semantic_results.as_slice()),
-            bm25_weight,
-            semantic_weight,
+            (bm25_weight, semantic_weight),
+            query,
             limit,
         );
         phase("rrf_fusion", t);
@@ -451,8 +451,8 @@ mod semantic {
             config,
             &bm25_results,
             Some(semantic_results.as_slice()),
-            bm25_weight,
-            semantic_weight,
+            (bm25_weight, semantic_weight),
+            query,
             limit,
         ))
     }
@@ -745,8 +745,8 @@ mod semantic {
         cfg: &Config,
         bm25_results: &[SearchResult],
         semantic_results: Option<&[SearchResult]>,
-        bm25_weight: f32,
-        semantic_weight: f32,
+        (bm25_weight, semantic_weight): (f32, f32),
+        query: &str,
         limit: usize,
     ) -> Vec<SearchResult> {
         const RRF_K: f32 = 60.0;
@@ -815,6 +815,24 @@ mod semantic {
                 .then_with(|| a.result.content.cmp(&b.result.content))
                 .then_with(|| a.result.fact_id.0.cmp(&b.result.fact_id.0))
         });
+
+        // Keep a lexical winner supported by multiple translated concepts
+        // if fusion would drop it entirely. Never displace the first choice.
+        if limit > 1
+            && bm25_weight > 0.0
+            && entries.len() > limit
+            && let Some(best) = bm25_results.first()
+            && !entries[..limit]
+                .iter()
+                .any(|e| e.result.fact_id == best.fact_id)
+            && query.chars().any(|c| ('가'..='힣').contains(&c))
+            && crate::sqlite_store::korean::strong_match(query, &best.content)
+            && let Some(pos) = entries
+                .iter()
+                .position(|e| e.result.fact_id == best.fact_id)
+        {
+            entries.swap(limit - 1, pos);
+        }
 
         entries
             .into_iter()
