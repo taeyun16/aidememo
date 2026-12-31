@@ -534,6 +534,11 @@ Tool schemas live in `crates/aidememo-cli/src/cmd/mcp/mcp_tools/schemas.json`. T
 `aidememo_lint` and `aidememo_backlinks` tools were removed in favour of
 `aidememo_doctor` and `aidememo_traverse(direction:"reverse")`.
 
+Local Rex stdio also offers `aidememo_memory_suggest` for a verified, reusable
+finding. Supply a short summary, fact_type and optional checked source. Review
+in Rex before saving. Older sessions can use `aidememo rex memory suggest`
+after checking the write scope. Skip routine updates and duplicate proposals.
+
 ### Agent-UX cheatsheet (Tier A+B additions)
 
 **Fact types — pick the right one** (auto-boosts + decay-exempt):

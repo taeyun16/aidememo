@@ -131,6 +131,20 @@ aidememo rex memory discard ID
 
 결정·교훈·오류 바로 다음 줄에 일반 텍스트로 `Source:` 또는 `근거:`를 쓰면 근거를 자동으로 연결합니다. `docs/adr.md#utc` 같은 문서나 코드의 상대 경로 또는 16진수 커밋 ID를 사용합니다. 훅은 해당 파일을 열지 않습니다. 승인 전에 근거를 확인하세요. 정정할 때는 **Replace reference…**를 선택하거나 승인 명령에 `--source`를 지정합니다. 등록한 Git 작업 폴더와 현재 출처가 일치하면 제안 시점의 커밋도 표시합니다. 직접 검토한 뒤 **Use captured commit…**으로 선택한 경우에만 그 커밋을 근거로 저장합니다.
 
+### 검증된 교훈을 다음 세션에 전달하기
+
+로컬 Unix Rex의 stdio 클라이언트는 공통 도구 29개와 함께 `aidememo_memory_suggest`를 제공합니다. 검증된 결과가 있을 때 한 줄의 `summary`(UTF-8 최대 1024바이트), `fact_type`(decision, lesson, error, convention, pattern), 선택 사항인 `source`(확인한 파일의 상대 경로나 커밋)를 전달하세요. 로컬 클라이언트가 쓰기 범위와 작성자를 정합니다. HTTP, Primary 전달, 공유 워커에서는 이 도구를 처리하지 않습니다. 최종 답변 표식이나 종료 훅이 없어도 됩니다. 이전 클라이언트에서는 같은 범위인지 확인한 뒤 CLI를 쓰세요.
+
+```bash
+aidememo rex memory suggest --type lesson --source docs/REX.md "Verify the agent is still idle before showing resume steps."
+aidememo --json rex memory audit
+aidememo rex memory promote --to PROJECT FACT_ID
+```
+
+CLI, MCP, 종료 훅은 동일한 본문의 중복, 비밀키 형식과 범위별 50건 제한을 함께 검사합니다. 직접 제안 결과는 `queued`(신규), `duplicate`(검토 대기 중), `known`(이미 저장 또는 교체), `full`(대기열 한도) 중 하나입니다. 자동 승인되지 않습니다. macOS에서 관찰기가 같은 창의 작업 시작과 유휴 전환을 확인하면 새 대기 건수를 턴 종료 알림에 합칩니다.
+
+**Review Memory**에서 근거를 확인하고 로컬 보관 또는 프로젝트 저장을 선택합니다. **View Pane Memory**에서 탭 전용 기억 한 건을 같은 저장소의 등록 프로젝트에 제안할 수 있습니다. 원본은 유지되며 비공개·로컬 전용·교체된 기록은 제외됩니다. 대상 프로젝트에서 다시 검토하세요. **Memory Audit**의 `review`는 집계를 시작한 이후 이 기기의 제안 처리 횟수입니다. `ratings`는 현재 기록에 대한 검색 세션별 명시적 평가입니다. 단순 조회는 평가로 집계하지 않습니다.
+
 ### Stop 훅 제안 검토와 로컬 수신함 프로필
 
 Unix에서 설치된 실행 파일로 프로필 변경 내용을 먼저 확인하세요. 훅은 실행 파일과 저장소를 지정하며 해당 프로필을 사용하는 로컬 Rex 패인에 적용됩니다. 최종 응답을 대화 안에만 보관해야 하는 프로필에서는 켜지 마세요. 제거할 때도 같은 실행 파일과 저장소를 사용합니다. 기존 훅은 유지합니다.

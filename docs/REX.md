@@ -224,6 +224,37 @@ including superseded records.
 
 For automatic reference capture, put a plain `Source:` or `근거:` line immediately after a labeled decision, lesson or error. Use a relative document or code path such as `docs/adr.md#utc` or a hexadecimal commit ID. The hook never opens that path. Review the attached reference before approving. To correct it, choose **Replace reference…** or pass `--source` at approval. A matching registered Git workspace also supplies its revision at suggestion time. Use **Use captured commit…** only after checking it. The revision alone does not establish evidence.
 
+### Carry a verified lesson into another session
+
+Local Unix Rex stdio clients expose `aidememo_memory_suggest` alongside the 29
+common tools. Send a one-line `summary` (up to 1024 UTF-8 bytes), `fact_type`
+(decision, lesson, error, convention or pattern) and optional `source` (checked
+relative file path or commit). The local client determines scope and actor.
+HTTP, Primary forwarding and the shared worker never handle the proposal.
+No final-answer label or Stop hook is needed. For an older client, check
+the scope and use the CLI.
+
+```bash
+aidememo rex memory suggest --type lesson --source docs/REX.md "Verify the agent is still idle before showing resume steps."
+aidememo --json rex memory audit
+aidememo rex memory promote --to PROJECT FACT_ID
+```
+
+CLI, MCP and Stop capture share exact-content checks, secret-prefix filtering
+and a limit of 50 pending items per scope. Direct proposals report `queued`
+(new), `duplicate` (pending), `known` (already saved or superseded) or `full`
+(at capacity). Nothing is auto-approved. On macOS, when the observer sees a
+working pane become idle, new pending items from that turn are counted in
+the same after-turn notice.
+
+In **Review Memory**, verify evidence and choose local or project storage.
+In **View Pane Memory**, propose one tab-only fact to a registered workspace
+on the same store. The original stays intact. Private, local-only or replaced
+facts cannot be proposed. Review in the target project. **Memory Audit** shows
+local `review` event counts since instrumentation began. The `ratings` section
+counts explicit search ratings per session and current fact. A read alone
+never counts as a rating.
+
 ### Reviewed Stop hooks and local inbox profiles
 
 On Unix, use an installed binary and preview the profile change first.
