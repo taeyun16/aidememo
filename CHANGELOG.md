@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 
 - Share one local Model2Vec MCP worker across Unix clients with `aidememo mcp --shared enable`. Each client keeps its own stdio connection.
