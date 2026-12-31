@@ -188,9 +188,12 @@ Use for multi-hour debugging or implementation sessions.
 1. Start with `aidememo_context(topic, format:"text", limit:5, preview_chars:120, max_chars:1500)`.
    Ranked hits come first and each fact appears once. Use full JSON when
    you need complete fact IDs. The limit is in Unicode characters.
-2. Follow up with `aidememo_query` only for narrower subtopics.
-3. Record durable decisions, lessons, and recurring errors; avoid storing
-   ordinary progress chatter.
+2. Follow up with `aidememo_query` only for narrower subtopics. For a Korean
+   question about English project notes, try the original question first.
+   If you know the exact technical terms, `bm25_only:true` also uses the
+   local Korean engineering glossary.
+3. Record durable decisions, lessons, and recurring errors. Skip routine
+   progress updates.
 
 ### research profile
 
@@ -259,6 +262,19 @@ Use `aidememo rex share sync` on the client for selected projects only.
 `aidememo rex sync` pushes and pulls changes across all sources.
 Review suggestions before saving. Use `aidememo rex memory approve --local-only ID`
 to exclude a new fact from selective sharing.
+
+When the local Rex Stop hook is enabled, a durable finding can go to the
+review queue from the final reply. Use one line starting with `Decision:`,
+`Lesson:`, or `Error:` (Korean `결정`, `교훈`, `오류`). Put a plain `Source:`
+or `근거:` line directly below it with a checked relative document path or
+commit ID. Omit the reference if uncertain. The captured Git revision is
+a review hint. Check the evidence and the write scope before approval.
+
+When a decision changes, link its successor with `aidememo fact supersede OLD NEW`.
+Check `replacements` in `aidememo --json rex share status` for peer support.
+Only unchanged versioned copies in a mutually selected project can follow
+the link. Review older imports, local edits and pins separately. Source
+references and deletions stay local during selective sharing.
 
 ```bash
 aidememo rex memory context                   # scoped previews and handoffs
