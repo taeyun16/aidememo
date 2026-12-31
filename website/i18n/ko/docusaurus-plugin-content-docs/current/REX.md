@@ -9,7 +9,7 @@ description: Rex 터미널 멀티플렉서 안에서 AideMemo를 로컬 우선 �
 
 [Rex](https://www.superlogical.com/rex)(`>= 1.0.1`)는 Lua 설정, 세션 복원(`OSC 7577`), 프로그램 상태 추적(`OSC 7501`), 멀티 호스트 SSH 포트 포워딩을 지원하는 프로그래머블 터미널 멀티플렉서입니다. AideMemo는 Rex와 결합해 로컬 우선 메모리 및 Compare-and-Swap(CAS) 핸드오프 포인터 계층으로 동작하며, 대화형 코딩 에이전트와 워커 패인이 탭 격리를 유지한 채 프로젝트 컨텍스트를 공유하도록 합니다.
 
-이 문서의 패인 관찰기, 검토 큐, 선택 프로젝트 공유는 v0.2.2 태그 이후 이 체크아웃에 추가됐습니다. 체크아웃에서 빌드해도 버전 번호가 같을 수 있습니다. 설치 전에 `aidememo rex --help`에서 `memory`와 `share`가 모두 보이는지 확인하세요.
+패인 관찰기, 검토 큐, 선택 프로젝트 공유에는 AideMemo 0.3.0 이상이 필요합니다. 설정 전에 `aidememo --version`으로 버전을 확인하고 `aidememo rex --help`에 `memory`와 `share`가 모두 표시되는지 확인하세요.
 
 ## 1. 3계층 분리
 

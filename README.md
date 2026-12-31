@@ -104,7 +104,7 @@ Use `aidememo project remove my-app` to remove the mapping and keep the data.
 
 ### Share project memory across two machines
 
-Check that `aidememo rex --help` lists `memory` and `share` in your checkout build.
+Use AideMemo 0.3.0 or later. Check that `aidememo rex --help` lists `memory` and `share`.
 Open **View Pane Memory** in Rex to check scope and **Review Memory…** to review
 suggestions. **Project Sharing…** and `aidememo rex share status` show the last exchange.
 
@@ -136,10 +136,9 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> For [unreleased features](CHANGELOG.md) added after the
-> [`v0.2.2`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.2) tag, run
-> `cargo install --locked --path crates/aidememo-cli` from this checkout.
-> A build can report the same version number as the tag and offer more commands.
+> After upgrading, check `aidememo --version`. In Rex, use **Check Agent MCP**
+> to inspect existing connections. Wait for the current turn to finish before
+> resuming an older session. See the [Rex guide](docs/REX.md) and [changelog](CHANGELOG.md).
 
 ## Quickstart & Agent Setup
 
@@ -148,6 +147,7 @@ Verify the zero-token workflow locally or exercise the core primitives directly:
 ```bash
 scripts/demo-workflow.sh            # seeds temp store, starts sparse ticket, prints recovered context
 
+mkdir -p ./my-wiki
 aidememo init ./my-wiki
 aidememo fact add "Use Redis Cluster for cache HA" --type decision --entities Redis,Cache
 aidememo query "Redis cache" --bm25-only

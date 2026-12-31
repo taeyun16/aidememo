@@ -5,8 +5,11 @@
 ### Added
 
 - Share one local Model2Vec MCP worker across Unix clients with `aidememo mcp --shared enable`. Each client keeps its own stdio connection.
-- Inspect scoped pane memory, review optional Stop hook suggestions, and diagnose existing MCP connections with `aidememo rex memory` and `scripts/rex-connections.py`.
+- Inspect pane memory and review suggestions from optional Stop hooks. Local Unix Rex stdio clients can propose a finding and its evidence with `aidememo_memory_suggest`. The proposal stays in a local review queue until a user approves it.
+- Check agent connections with `aidememo rex memory connections`. Rex offers instructions for resuming an older session once its turn ends.
+- Retrieve English technical terms from Korean queries with a local glossary. Text responses from `aidememo_context` prioritize ranked matches, show each fact ID once and respect the character limit.
 - Exchange selected projects between two trusted machines with `aidememo rex share`. The Rex palette shows connection status and lets users keep new facts local. macOS users can install per-user services with `scripts/rex-share-launchd.py`.
+- Follow explicit replacements of shared facts between compatible peers while preserving locally edited copies. Deletions, pins, references and review queues stay local.
 - Review recent Regent handoffs and retry delivery across local stores.
 - Register a workspace with `aidememo project create --workspace DIR` to share a memory source across Rex tabs, CLI commands and stdio MCP for the same store.
 

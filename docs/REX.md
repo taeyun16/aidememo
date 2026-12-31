@@ -9,10 +9,9 @@ description: Use AideMemo as the local-first memory and CAS handoff plane inside
 
 [Rex](https://www.superlogical.com/rex) (`>= 1.0.1`) is a programmable terminal multiplexer with Lua configuration, session restore (`OSC 7577`), program status tracking (`OSC 7501`), and multi-host SSH forwarding. AideMemo pairs with Rex as a local-first memory and compare-and-swap (CAS) handoff pointer layer so interactive coding agents and worker panes share durable project context without losing tab isolation.
 
-The pane observer, review queue and selected project sharing described here
-are available in this checkout after the v0.2.2 tag. Check `aidememo rex --help`
-for both `memory` and `share` before setup. A checkout build may still report
-the tagged version number.
+The pane observer, review queue and selected project sharing require AideMemo
+0.3.0 or later. Before setup, check `aidememo --version` and confirm that
+`aidememo rex --help` lists both `memory` and `share`.
 
 ## 1. 3-Layer Split
 

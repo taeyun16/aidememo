@@ -100,7 +100,7 @@ CLI와 stdio MCP에서 출처를 지원하는 작업은 현재 경로를 포함�
 
 ### 두 머신에서 프로젝트 기억 공유하기
 
-현재 개발 버전에서 `aidememo rex --help`에 `memory`와 `share`가 있는지 확인하세요.
+AideMemo 0.3.0 이상에서 `aidememo rex --help`에 `memory`와 `share`가 있는지 확인하세요.
 Rex의 **View Pane Memory**에서 현재 범위를 보고 **Review Memory…**에서 제안을 검토합니다.
 **Project Sharing…** 또는 `aidememo rex share status`에서 최근 교환을 확인합니다.
 
@@ -131,10 +131,9 @@ python -m pip install "aidememo-agent-sdk[binding]"
 npm install aidememo-napi
 ```
 
-> [`v0.2.2`](https://github.com/taeyun16/aidememo/releases/tag/v0.2.2) 태그 이후의
-> [개발 중인 기능](CHANGELOG.md)은 이 체크아웃에서
-> `cargo install --locked --path crates/aidememo-cli`로 설치하세요.
-> 버전 번호가 같아도 제공하는 명령이 다를 수 있습니다.
+> 업데이트 후 `aidememo --version`으로 버전을 확인하세요. Rex의 **Check Agent MCP**에서
+> 기존 연결을 확인하고, 구버전을 사용하는 세션은 현재 턴이 끝난 뒤 재개하세요.
+> 자세한 내용은 [Rex 가이드](docs/REX.md)와 [변경 이력](CHANGELOG.md)을 참조하세요.
 
 ## 빠른 시작 및 에이전트 설정
 
@@ -143,6 +142,7 @@ npm install aidememo-napi
 ```bash
 scripts/demo-workflow.sh            # 임시 저장소 시드 후 티켓 컨텍스트 복구 검증
 
+mkdir -p ./my-wiki
 aidememo init ./my-wiki
 aidememo fact add "Use Redis Cluster for cache HA" --type decision --entities Redis,Cache
 aidememo query "Redis cache" --bm25-only
