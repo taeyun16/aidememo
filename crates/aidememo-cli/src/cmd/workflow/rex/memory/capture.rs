@@ -22,9 +22,14 @@ fn labeled_reference(line: &str) -> Option<String> {
         return None;
     }
     let (label, raw) = line.trim().split_once([':', '：'])?;
-    let value = raw.trim();
-    if !(label.eq_ignore_ascii_case("source") || label == "근거")
-        || value.len() > 512
+    if !(label.eq_ignore_ascii_case("source") || label == "근거") {
+        return None;
+    }
+    checked_reference(raw.trim())
+}
+
+pub(super) fn checked_reference(value: &str) -> Option<String> {
+    if value.len() > 512
         || contains_local_secret(value)
         || !value
             .chars()

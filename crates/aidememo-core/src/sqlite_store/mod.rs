@@ -78,6 +78,23 @@ impl SqliteStore {
             .collect()
     }
 
+    /// Count (helpful, unhelpful) search ratings on current facts in an exact source.
+    /// One rating per search session and fact. A read alone never counts as a rating.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn source_ratings(path: &Path, source_id: &str) -> Result<(i64, i64)> {
+        let conn = Self::open_read_only(path)?;
+        conn.query_row(
+            "SELECT count(*) FILTER (WHERE r.helpful = 1), count(*) FILTER (WHERE r.helpful = 0)
+             FROM facts f JOIN search_feedback r ON r.fact_id = f.id
+             WHERE f.source_id = ?1 AND f.superseded_at IS NULL",
+            [source_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| sqlite_read("search_feedback", "source ratings", e))
+    }
+
     /// Inspect one existing source without running migrations or loading a model.
     ///
     /// # Errors

@@ -57,7 +57,7 @@ pub enum ProjectSub {
     },
 }
 
-fn valid_source(name: &str) -> bool {
+pub(crate) fn valid_source(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
         && !name.contains(['|', '*'])

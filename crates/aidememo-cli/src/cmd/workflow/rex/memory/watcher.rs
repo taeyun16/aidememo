@@ -314,6 +314,7 @@ impl State {
                     agent: pane.program.clone(),
                     pid: pane.pid,
                     turn: pane.turn,
+                    source: scope.write_source_id.clone().unwrap_or_default(),
                 });
             }
             self.agents.entry(pane.program).or_default().panes += 1;

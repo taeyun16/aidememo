@@ -60,8 +60,19 @@ pub enum MemorySub {
     Suggest {
         #[bpaf(long("type"), argument("TYPE"))]
         fact_type: Option<String>,
+        /// Checked relative document path or Git revision
+        #[bpaf(long("source"), argument("REF"))]
+        reference: Option<String>,
         #[bpaf(positional("SUMMARY"))]
         summary: Option<String>,
+    },
+    /// Propose one current tab fact to a registered workspace for review, leaving the original intact
+    #[bpaf(command("promote"))]
+    Promote {
+        #[bpaf(long("to"), argument("PROJECT"))]
+        project: String,
+        #[bpaf(positional("FACT_ID"))]
+        id: String,
     },
     /// List suggestions for the current write scope
     #[bpaf(command("pending"))]
@@ -180,4 +191,49 @@ pub(super) fn run(
         }
         crate::to_pretty_json(&data, "rex memory")
     }
+}
+
+/// Only the local stdio proxy has the calling pane and its launch environment.
+#[cfg(unix)]
+pub(crate) fn local_review(config: &Config) -> bool {
+    env_nonempty("REX_BLOCK").is_some()
+        && env_nonempty("REX_HOST").is_none()
+        && env_nonempty("REX_SERVER").is_none_or(|s| s.starts_with("unix:"))
+        && config.rex.role == "local"
+        && env_nonempty("AIDEMEMO_PRIMARY_URL").is_none()
+        && !topology::is_rex_disabled()
+}
+
+#[cfg(unix)]
+pub(crate) fn suggest(args: Value, store: &Path, config: &Config) -> anyhow::Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        summary: String,
+        fact_type: String,
+        source: Option<String>,
+    }
+    anyhow::ensure!(local_review(config), "requires local Rex stdio");
+    let input: Input = serde_json::from_value(args)
+        .map_err(|_| anyhow::anyhow!("expected summary, fact_type and optional source"))?;
+    anyhow::ensure!(
+        matches!(
+            input.fact_type.as_str(),
+            "decision" | "lesson" | "error" | "convention" | "pattern"
+        ),
+        "unsupported fact_type"
+    );
+    anyhow::ensure!(
+        input.summary.len() <= 1024 && !input.summary.chars().any(char::is_control),
+        "use a single line of at most 1024 bytes"
+    );
+    review::run(
+        MemorySub::Suggest {
+            fact_type: Some(input.fact_type),
+            summary: Some(input.summary),
+            reference: input.source,
+        },
+        &normalize_store_path(store),
+        config,
+    )
 }

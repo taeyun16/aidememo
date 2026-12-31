@@ -29,6 +29,8 @@ pub(super) struct Agent {
     pub agent: String,
     pub pid: u32,
     pub turn: Turn,
+    #[serde(skip)]
+    pub source: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -108,6 +110,7 @@ fn images(pids: &[u32]) -> HashMap<u32, Identity> {
 
 #[derive(Default)]
 struct Inventory {
+    review: super::review::Pending,
     programs: HashMap<u32, String>,
     children: HashMap<u32, Vec<u32>>,
     mapped: HashMap<u32, Identity>,
@@ -219,6 +222,7 @@ struct Entry {
     agent: Agent,
     idle_since: Option<Instant>,
     notified: Option<Image>,
+    working_since: Option<u64>,
 }
 
 impl Entry {
@@ -226,7 +230,15 @@ impl Entry {
         let same = self.agent.pid == agent.pid
             && self.agent.agent == agent.agent
             && self.agent.session_id == agent.session_id
-            && self.agent.block_id == agent.block_id;
+            && self.agent.block_id == agent.block_id
+            && self.agent.source == agent.source;
+        if agent.turn == Turn::Working
+            && (!same || self.agent.turn != Turn::Working || self.working_since.is_none())
+        {
+            self.working_since = Some(aidememo_core::time::current_epoch_ms());
+        } else if !same || agent.turn == Turn::Unknown {
+            self.working_since = None;
+        }
         if !same {
             self.notified = None;
         }
@@ -273,6 +285,7 @@ impl Tracker {
                 agent: agent.clone(),
                 idle_since: None,
                 notified: None,
+                working_since: None,
             });
             entry.update(agent, now);
             next.insert(key, entry);
@@ -285,8 +298,22 @@ impl Tracker {
                         .is_ok_and(|p| p.with_extension("muted").try_exists().is_ok_and(|v| !v));
                     for entry in self.entries.values_mut() {
                         let image = inventory.classify(&entry.agent);
-                        if entry.completed(at, image, enabled) {
-                            notify(&entry.agent, image);
+                        if !entry.due(at) {
+                            continue;
+                        }
+                        let count = entry.working_since.take().map_or(0, |since| {
+                            inventory.review.count(
+                                &entry.agent.block_id,
+                                &entry.agent.source,
+                                since,
+                            )
+                        });
+                        let refresh = entry.completed(at, image, enabled);
+                        if enabled
+                            && (refresh || count > 0)
+                            && inventory.programs.get(&entry.agent.pid) == Some(&entry.agent.agent)
+                        {
+                            notify(&entry.agent, refresh.then_some(image), count);
                         }
                     }
                 }
@@ -300,14 +327,18 @@ impl Tracker {
         {
             let (tx, rx) = oneshot::channel();
             self.pending = Some(rx);
+            let store = store.to_owned();
             tokio::task::spawn_blocking(move || {
-                let _ = tx.send((Instant::now(), Inventory::read()));
+                let at = Instant::now();
+                let mut inventory = Inventory::read();
+                inventory.review = super::review::Pending::read(&store).unwrap_or_default();
+                let _ = tx.send((at, inventory));
             });
         }
     }
 }
 
-fn notify(agent: &Agent, image: Image) {
+fn notify(agent: &Agent, image: Option<Image>, count: usize) {
     #[cfg(target_os = "macos")]
     {
         let app = if agent.agent == "codex" {
@@ -327,13 +358,18 @@ fn notify(agent: &Agent, image: Image) {
         if !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
             return;
         }
-        let reason = if image == Image::Different {
-            "MCP 실행 파일 변경"
-        } else {
-            "MCP 직접 연결 미확인"
-        };
-        let message =
-            format!("{app} · {suffix} · {reason}. Rex에서 AideMemo: Check Agent MCP를 열어주세요.");
+        let mut message = format!("{app} · {suffix}");
+        if count > 0 {
+            message.push_str(&format!(" · 기억 후보 {count}건 → AideMemo: Review Memory"));
+        }
+        if let Some(issue) = image {
+            let reason = if issue == Image::Different {
+                "MCP 실행 파일 변경"
+            } else {
+                "MCP 직접 연결 미확인"
+            };
+            message.push_str(&format!(" · {reason} → AideMemo: Check Agent MCP"));
+        }
         tokio::spawn(async move {
             let mut cmd = tokio::process::Command::new("/usr/bin/osascript");
             cmd.args([
@@ -351,7 +387,7 @@ fn notify(agent: &Agent, image: Image) {
         });
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (agent, image);
+    let _ = (agent, image, count);
 }
 
 #[cfg(test)]
@@ -363,6 +399,7 @@ mod tests {
             agent: "codex".into(),
             pid: 7,
             session_id: "s".into(),
+            source: "work".into(),
             block_id: "b".into(),
             turn,
         }
@@ -397,6 +434,7 @@ mod tests {
             agent: agent(Turn::Idle),
             idle_since: None,
             notified: None,
+            working_since: None,
         };
         e.update(agent(Turn::Idle), now);
         assert!(!e.completed(later, Image::Different, true));
@@ -442,6 +480,7 @@ mod tests {
                 agent: agent(Turn::Working),
                 idle_since: None,
                 notified: None,
+                working_since: None,
             };
             e.update(agent(Turn::Idle), now);
             e.update(next, later);

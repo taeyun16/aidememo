@@ -795,6 +795,35 @@ pane_action({
   run = connection_picker,
 })
 
+local function propose_tab_fact(ctx,data,audit)
+  local facts,projects={},{}
+  for _,f in ipairs(data.recent_facts or {}) do
+    facts[#facts+1]={id=f.id,title=f.preview,subtitle=f.fact_type}
+  end
+  local id=rex.ui.pick({title="Choose a tab memory to propose",items=facts})
+  if not id then return {cancelled=true} end
+  for _,name in ipairs(audit.promotion_targets) do
+    projects[#projects+1]={id=name,title=name,subtitle="Local review queue · keeps the original"}
+  end
+  local project=rex.ui.pick({title="Choose a registered workspace",items=projects})
+  if not project then return {cancelled=true} end
+  local confirm=rex.ui.pick({title="Propose to " .. project .. "?",items={
+    {id="cancel",title="Cancel"},
+    {id="queue",title="Send the full fact for review",subtitle="No approval or peer sync yet"},
+  }})
+  if confirm~="queue" then return {cancelled=true} end
+  local ok,result=pcall(run_aidememo,{"--json","rex","memory","promote","--to",project,id},ctx)
+  if not ok then
+    empty_pick("AideMemo","Cannot propose this memory","Check the tab, privacy tags and project")
+    return {cancelled=true}
+  end
+  local out=decode_json(result)
+  local status={queued="Queued",duplicate="Already pending",known="Already recorded",full="Queue full"}
+  empty_pick("AideMemo · " .. project,status[out.status] or "Check status",
+    out.pending and "Open Review Memory in the destination workspace" or "No suggestion added")
+  return out
+end
+
 -- Read the actual pane context even when an agent has no MCP or startup hook.
 pane_action({
   name = "aidememo_pane_context",
@@ -828,6 +857,12 @@ pane_action({
       local c = audit.coverage
       local detail = audit.source_id .. " · " .. audit.origin .. " · " .. c.pinned .. " pinned"
       items[#items+1] = {id="_audit",title=c.current .. " current facts · " .. c.with_source .. " with references",subtitle=detail}
+      if audit.origin=="pane" and not audit.workspace then
+        items[#items].subtitle="Tab only · no matching workspace"
+        if #(audit.promotion_targets or {})>0 and #(data.recent_facts or {})>0 then
+          items[#items+1]={id="_promote",title="Propose a tab memory to a project…"}
+        end
+      end
       if audit.pending > 0 then
         items[#items+1] = {id="_review",title="Review pending suggestions (" .. audit.pending .. ")"}
       end
@@ -835,6 +870,7 @@ pane_action({
     items[#items+1] = {id="_mcp",title="Check Agent MCP",subtitle="Connection and resume steps after a turn"}
     local scope = trim(data.scope and data.scope.read_source_id)
     local pick = rex.ui.pick({title="AideMemo: " .. (scope ~= "" and scope or "Pane Memory"), items=items})
+    if pick == "_promote" then return propose_tab_fact(ctx,data,audit) end
     if pick == "_mcp" then return connection_picker(ctx) end
     if pick == "_audit" then
       local c = audit.coverage
@@ -843,6 +879,13 @@ pane_action({
         {id="counts",title=c.current .. " current · " .. c.replaced .. " replaced",subtitle=c.pinned .. " pinned"},
         {id="refs",title=c.with_source .. " with references · " .. c.with_actor .. " with authors",subtitle="Counts cover current facts in this write scope only"},
       }
+      local n=audit.review or {}
+      rows[#rows+1]={id="queue",title=(n.queued or 0) .. " queued · " .. (n.approved or 0) .. " approved · " .. (n.discarded or 0) .. " discarded",
+        subtitle=((n.known or 0)+(n.duplicate or 0)) .. " duplicates skipped · " .. (n.full or 0) .. " blocked by capacity"}
+      if audit.ratings then
+        rows[#rows+1]={id="ratings",title=audit.ratings.helpful .. " helpful · " .. audit.ratings.unhelpful .. " unhelpful",
+          subtitle="Explicit search ratings on current facts"}
+      end
       if audit.origin == "pane" and not audit.workspace then
         rows[#rows+1] = {id="map",title="No matching workspace",subtitle="Register a workspace with aidememo project create --workspace"}
       end

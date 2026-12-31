@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRELUDE = r'''
 local actions, calls, choices, windows = {}, {}, {}, {}
 local dir, fallback, current = "/project", false, "/project"
+local tab_only=false
 local bound = "tracked"
 local agent, pid, state, image = "codex",42,"working","different"
 local trusted, changed, hint = true,false,nil
@@ -39,7 +40,8 @@ local function exec(cmd,opts)
     return reply({scope={read_source_id="work",session_id=bound},recent_facts={{id="f",preview="text"}}})
   elseif line:find("session list") then return reply({{name="selected",fact_count=2}})
   elseif line:find("memory audit") then
-    return reply({source_id="work",origin="workspace",pending=1,coverage={current=3,with_source=2,with_actor=1,replaced=1,pinned=0}})
+    return reply({source_id="work",origin=tab_only and "pane" or "workspace",review={queued=2},ratings={helpful=1,unhelpful=0},promotion_targets={"work"},pending=1,coverage={current=3,with_source=2,with_actor=1,replaced=1,pinned=0}})
+  elseif line:find("memory promote") then return reply({status="queued",pending=true})
   elseif line:find("memory pending") then
     return reply({{id="q",summary="idea",source_id="work",fact_type="decision",reference="docs/adr.md",git_head=string.rep("a",40)}})
   elseif line:find("share status") then
@@ -152,6 +154,12 @@ state="error"
 assert(not invoke("agent_mcp",{},{json=true}).ready)
 state,image="idle","current"
 assert(not invoke("agent_mcp",{},{json=true}).ready)
+tab_only=true
+assert(invoke("pane_context",{"_audit","ratings"}).ok)
+assert(invoke("pane_context",{"_promote","f","work","cancel"}).cancelled)
+assert(invoke("pane_context",{"_promote","f","work","queue"}).pending)
+assert(calls[#calls]:find("memory promote --to work f",1,true))
+tab_only=false
 for name in pairs(actions) do assert(seen[name:sub(10)],name) end
 fallback="url"
 assert(invoke("pane_context",{}, {json=true}).scope.read_source_id=="work")

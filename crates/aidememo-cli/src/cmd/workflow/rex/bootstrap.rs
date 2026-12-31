@@ -382,8 +382,11 @@ fn format_session_start_text(payload: &SessionStartPayload) -> String {
         }
     }
     lines.push(
-        "Use `aidememo_context` / `aidememo_handoff_inbox` (or `aidememo handoff inbox` / `aidememo rex tabs` / `aidememo rex hosts --probe`)."
+        "For prior decisions use `aidememo_context` (topic, text, limit 3, max_chars 1200) and verify against current code. For assignments use `aidememo_handoff_inbox`."
             .to_string(),
     );
+    if s.write_source_id.is_some() {
+        lines.push("For a new, verified, reusable project finding, queue at most one `aidememo_memory_suggest` (or `aidememo rex memory suggest`) with evidence for review. Skip routine updates, private data and duplicates.".into());
+    }
     lines.join("\n")
 }

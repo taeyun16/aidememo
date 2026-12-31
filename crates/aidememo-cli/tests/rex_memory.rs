@@ -219,8 +219,9 @@ fn scoped_review_and_setup_preview() {
             .contains("local-only")
     );
     let duplicate = f.json(&["rex", "memory", "suggest", "--type", "decision", "choose x"]);
-    assert!(!save(duplicate["id"].as_str().unwrap()).status.success());
-    assert_eq!(f.json(&queue)[0]["id"], duplicate["id"]);
+    assert_eq!(duplicate["status"], "known");
+    assert_eq!(duplicate["pending"], false);
+    assert_eq!(f.json(&queue), serde_json::json!([]));
 }
 
 #[test]
@@ -449,4 +450,142 @@ fn capture_revision_is_a_scoped_hint_and_does_not_claim_evidence() {
     };
     other(&["rex", "memory", "suggest", "other"]);
     assert!(other(&["rex", "memory", "pending"])[0]["git_head"].is_null());
+}
+
+#[test]
+fn local_stdio_review_is_scoped_and_never_auto_approves() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let rpc = |remote: bool, request: Value| -> Value {
+        let mut cmd = f.cmd();
+        if remote {
+            cmd.env("REX_HOST", "peer");
+        }
+        let mut child = cmd
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let tool = "aidememo_memory_suggest";
+    let call = |args: Value| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}});
+    let args =
+        json!({"summary":"after a verified turn","fact_type":"lesson","source":"docs/REX.md#turn"});
+    assert!(!rpc(true, list.clone()).to_string().contains(tool));
+    assert_eq!(rpc(true, call(args.clone()))["result"]["isError"], true);
+    assert!(rpc(false, list).to_string().contains(tool));
+    for (key, value) in [
+        ("source", "../secret"),
+        ("source_id", "other"),
+        ("actor_id", "override"),
+        ("fact_type", "invalid"),
+        ("summary", "line\nline"),
+        ("summary", "sk-proj-0123456789123456789123456789"),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = json!(value);
+        assert_eq!(rpc(false, call(bad))["result"]["isError"], true, "{key}");
+    }
+    let pending = ["rex", "memory", "pending"];
+    assert_eq!(f.json(&pending), json!([]));
+    let request = call(args);
+    let result = rpc(false, request.clone());
+    let reply: Value =
+        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reply["status"], "queued");
+    assert_eq!(reply["source_id"], "work");
+    assert!(!reply.to_string().contains("verified turn"));
+    let repeated = f.json(&[
+        "rex",
+        "memory",
+        "suggest",
+        "--type",
+        "lesson",
+        "after a verified turn",
+    ]);
+    assert_eq!(repeated["id"], reply["id"]);
+    assert_eq!(repeated["status"], "duplicate");
+    assert_eq!(f.json(&pending)[0]["reference"], "docs/REX.md#turn");
+    let audit = ["rex", "memory", "audit"];
+    assert_eq!(f.json(&audit)["coverage"]["current"], 1);
+    f.json(&["rex", "memory", "approve", reply["id"].as_str().unwrap()]);
+    assert!(rpc(false, request).to_string().contains("known"));
+    let summary = f.json(&audit);
+    assert_eq!(
+        summary["review"],
+        json!({"queued":1,"duplicate":1,"approved":1,"known":1})
+    );
+    assert_eq!(summary["coverage"]["current"], 2);
+    assert_eq!(summary["pending"], 0);
+}
+
+#[test]
+fn tab_promotion_requires_one_current_visible_non_private_fact_and_review() {
+    let f = Fixture::new();
+    let tab = |args: &[&str]| f.cmd().current_dir(&f.home).args(args).output().unwrap();
+    let json = |args: &[&str]| -> Value {
+        let out = tab(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let queue = ["rex", "memory", "pending"];
+    let audit = json(&["rex", "memory", "audit"]);
+    assert_eq!(audit["promotion_targets"], serde_json::json!(["work"]));
+    let promote = |id: &str, project: &str| tab(&["rex", "memory", "promote", "--to", project, id]);
+    let project_id = f.json(&["rex", "memory", "context"]);
+    assert!(
+        !promote(
+            project_id["recent_facts"][0]["id"].as_str().unwrap(),
+            "work"
+        )
+        .status
+        .success()
+    );
+    for private in [true, false] {
+        let item = json(&[
+            "rex",
+            "memory",
+            "suggest",
+            "--type",
+            "lesson",
+            "--source",
+            "docs/REX.md",
+            if private {
+                "local tab note"
+            } else {
+                "eligible tab note"
+            },
+        ]);
+        let mut args = vec!["rex", "memory", "approve"];
+        if private {
+            args.push("--local-only");
+        }
+        args.push(item["id"].as_str().unwrap());
+        let saved = json(&args);
+        let id = saved["fact_id"].as_str().unwrap();
+        assert!(!promote(id, "unknown").status.success());
+        assert_eq!(promote(id, "work").status.success(), !private);
+    }
+    assert_eq!(json(&queue), serde_json::json!([]));
+    let work = f.json(&queue);
+    assert_eq!(work.as_array().unwrap().len(), 1);
+    assert_eq!(work[0]["summary"], "eligible tab note");
+    assert_eq!(work[0]["reference"], "docs/REX.md");
+    assert_eq!(
+        f.json(&["rex", "memory", "audit"])["coverage"]["current"],
+        1
+    );
+    assert_eq!(json(&["rex", "memory", "audit"])["coverage"]["current"], 2);
 }
