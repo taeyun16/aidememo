@@ -292,3 +292,95 @@ fn empty_cache_hits_are_separate_from_misses_and_fact_previews() {
     assert_eq!(status["nonempty_hits"], 0);
     assert_eq!(status["misses"], 0);
 }
+
+#[test]
+fn audit_only_counts_the_write_scope_and_approved_references() {
+    let f = Fixture::new();
+    let audit = ["rex", "memory", "audit"];
+    let item = f
+        .cmd()
+        .env("AIDEMEMO_ACTOR_ID", "author")
+        .args([
+            "rex",
+            "memory",
+            "suggest",
+            "--type",
+            "decision",
+            "private summary",
+        ])
+        .output()
+        .unwrap();
+    let suggestion: Value = serde_json::from_slice(&item.stdout).unwrap();
+    let id = suggestion["id"].as_str().unwrap();
+    let before = f.json(&audit);
+    assert_eq!(before["origin"], "workspace");
+    assert_eq!(before["pending"], 1);
+    assert_eq!(before["coverage"]["current"], 1);
+    assert!(!before.to_string().contains("private summary"));
+    for invalid in [
+        "",
+        "/home/private",
+        "../secret",
+        "https://example.test/?token=value",
+        "sk-proj-012345678912345",
+    ] {
+        assert!(
+            !f.cmd()
+                .args(["rex", "memory", "approve", "--source", invalid, id])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert_eq!(f.json(&audit), before);
+    let approve = |id: &str| {
+        f.json(&[
+            "rex",
+            "memory",
+            "approve",
+            "--local-only",
+            "--source",
+            "docs/adr.md#utc",
+            id,
+        ])
+    };
+    let saved = approve(id);
+    let after = f.json(&audit);
+    assert_eq!(after["pending"], 0);
+    assert_eq!(
+        after["coverage"],
+        serde_json::json!({"current":2,"with_actor":1,"with_source":1,"pinned":0,"replaced":0})
+    );
+    let other = f
+        .cmd()
+        .env("AIDEMEMO_SOURCE_ID", "other|work")
+        .args(audit)
+        .output()
+        .unwrap();
+    let other: Value = serde_json::from_slice(&other.stdout).unwrap();
+    assert_eq!(other["origin"], "environment");
+    assert_eq!(other["source_id"], "other");
+    assert_eq!(other["coverage"]["current"], 0);
+    let next = f.json(&["rex", "memory", "suggest", "updated"]);
+    let new = approve(next["id"].as_str().unwrap());
+    let result = f
+        .cmd()
+        .args([
+            "fact",
+            "supersede",
+            saved["fact_id"].as_str().unwrap(),
+            new["fact_id"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let coverage = &f.json(&audit)["coverage"];
+    assert_eq!(coverage["current"], 2);
+    assert_eq!(coverage["replaced"], 1);
+    assert_eq!(coverage["with_actor"], 0);
+}

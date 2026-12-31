@@ -628,11 +628,31 @@ local function review_picker(ctx, args)
     choices[2].subtitle = "Eligible memories sync when connected"
     choices[#choices+1] = {id="local",title="Keep on this Mac",subtitle="Exclude this new fact from project sharing"}
   end
+  choices[#choices+1] = {id="cite",title="Save with reference…",subtitle="Attach a document or commit to this local record"}
   choices[#choices+1] = {id="discard",title="Discard suggestion",subtitle="No fact will be saved"}
   local action = rex.ui.pick({title="Review · " .. entry.source_id,items=choices})
+  local reference
+  if action == "cite" then
+    local cancel
+    reference, cancel = prompt_if_empty(nil, {
+      title="Evidence for " .. entry.source_id, placeholder="docs/adr.md#decision or git revision",confirm="Continue",
+    })
+    if not reference then return cancel end
+    local saves = {{id="cancel",title="Keep pending"},{id="approve",title="Save to " .. entry.source_id,subtitle=reference}}
+    if selected_project(share, entry.source_id) then
+      saves[2].subtitle = "Eligible memory syncs without the reference"
+      saves[3] = {id="local",title="Keep on this Mac",subtitle="Exclude this new fact from project sharing"}
+    end
+    action = rex.ui.pick({title="Confirm · " .. reference,items=saves})
+  end
   if action ~= "approve" and action ~= "discard" and action ~= "local" then return {cancelled=true} end
-  local cmd = {"--json","rex","memory",action,selected}
-  if action == "local" then cmd = {"--json","rex","memory","approve","--local-only",selected} end
+  local cmd = {"--json","rex","memory",action == "local" and "approve" or action}
+  if action == "local" then cmd[#cmd+1] = "--local-only" end
+  if reference then
+    cmd[#cmd+1] = "--source"
+    cmd[#cmd+1] = reference
+  end
+  cmd[#cmd+1] = selected
   local result = decode_json(run_aidememo(cmd,ctx))
   empty_pick("AideMemo: Review Memory",action == "discard" and "Suggestion discarded" or "Memory saved",entry.source_id)
   return result
@@ -670,14 +690,32 @@ pane_action({
       local title, subtitle = share_summary(share)
       items[#items+1] = {id="_share",title=title,subtitle=subtitle}
     end
-    local available, pending = pcall(function()
-      return decode_json(run_aidememo({"--json","rex","memory","pending"},ctx))
+    local available, audit = pcall(function()
+      return decode_json(run_aidememo({"--json","rex","memory","audit"},ctx))
     end)
-    if available and #pending > 0 then
-      items[#items+1] = {id="_review",title="Review pending suggestions (" .. #pending .. ")"}
+    if available and audit.coverage then
+      local c = audit.coverage
+      local detail = audit.source_id .. " · " .. audit.origin .. " · " .. c.pinned .. " pinned"
+      items[#items+1] = {id="_audit",title=c.current .. " current facts · " .. c.with_source .. " with references",subtitle=detail}
+      if audit.pending > 0 then
+        items[#items+1] = {id="_review",title="Review pending suggestions (" .. audit.pending .. ")"}
+      end
     end
     local scope = trim(data.scope and data.scope.read_source_id)
     local pick = rex.ui.pick({title="AideMemo: " .. (scope ~= "" and scope or "Pane Memory"), items=items})
+    if pick == "_audit" then
+      local c = audit.coverage
+      local rows = {
+        {id="scope",title="Write scope · " .. audit.source_id,subtitle="Selected by " .. audit.origin},
+        {id="counts",title=c.current .. " current · " .. c.replaced .. " replaced",subtitle=c.pinned .. " pinned"},
+        {id="refs",title=c.with_source .. " with references · " .. c.with_actor .. " with authors",subtitle="Counts cover current facts in this write scope only"},
+      }
+      if audit.origin == "pane" and not audit.workspace then
+        rows[#rows+1] = {id="map",title="No matching workspace",subtitle="Register a workspace with aidememo project create --workspace"}
+      end
+      if audit.pending > 0 then rows[#rows+1] = {id="_review",title="Review pending suggestions (" .. audit.pending .. ")"} end
+      pick = rex.ui.pick({title="AideMemo: Memory Audit", items=rows})
+    end
     if pick == "_share" then return share_picker(ctx) end
     if pick == "_review" then return review_picker(ctx) end
     return {ok=true, cache_hit=data.memory_cache_hit}

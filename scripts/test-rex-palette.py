@@ -32,6 +32,8 @@ local function exec(cmd,opts)
   if line:find("memory context") then
     return reply({scope={read_source_id="work",session_id=bound},recent_facts={{id="f",preview="text"}}})
   elseif line:find("session list") then return reply({{name="selected",fact_count=2}})
+  elseif line:find("memory audit") then
+    return reply({source_id="work",origin="workspace",pending=1,coverage={current=3,with_source=2,with_actor=1,replaced=1,pinned=0}})
   elseif line:find("memory pending") then
     return reply({{id="q",summary="idea",source_id="work",fact_type="decision"}})
   elseif line:find("share status") then
@@ -106,6 +108,11 @@ assert(invoke("prime_pane").block_id=="b")
 assert(calls[#calls]:find("wake --block b",1,true))
 assert(invoke("review_memory",{"q","local"}).id=="f")
 assert(calls[#calls]:find("approve --local-only q",1,true))
+assert(invoke("review_memory",{"q","cite","local"}).id=="f")
+assert(calls[#calls]:find("approve --local-only --source test q",1,true))
+assert(invoke("review_memory",{"q","cite","cancel"}).cancelled)
+assert(calls[#calls]:find("share status"))
+assert(invoke("pane_context",{"_audit","_review","q","cancel"}).cancelled)
 invoke("project_share",{"toggle","cancel"})
 assert(calls[#calls]:find("share status"))
 assert(invoke("pane_context",{"_review","q","cancel"}).cancelled)

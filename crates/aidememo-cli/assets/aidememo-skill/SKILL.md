@@ -185,7 +185,9 @@ Hermes profile hands work to another.
 
 Use for multi-hour debugging or implementation sessions.
 
-1. Start with `aidememo_context(topic, format:"text", max_chars:<budget>)`.
+1. Start with `aidememo_context(topic, format:"text", limit:5, preview_chars:120, max_chars:1500)`.
+   Ranked hits come first and each fact appears once. Use full JSON when
+   you need complete fact IDs. The limit is in Unicode characters.
 2. Follow up with `aidememo_query` only for narrower subtopics.
 3. Record durable decisions, lessons, and recurring errors; avoid storing
    ordinary progress chatter.
@@ -260,7 +262,9 @@ to exclude a new fact from selective sharing.
 
 ```bash
 aidememo rex memory context                   # scoped previews and handoffs
+aidememo rex memory audit                     # write scope, reference coverage and pending count
 aidememo rex memory pending                   # suggestions for this write scope
+aidememo rex memory approve --source docs/adr.md#utc ID  # after checking evidence
 aidememo rex session-start --agent claude     # inspect current tab scope + pending handoffs
 aidememo rex tabs                             # list tabs across all Rex sessions (work, Future)
 aidememo rex link <tab>                       # share memory symmetrically with another tab

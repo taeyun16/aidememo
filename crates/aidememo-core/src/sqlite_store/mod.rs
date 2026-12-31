@@ -37,7 +37,67 @@ pub struct SqliteStore {
     path: PathBuf,
 }
 
+/// Current fact counts for one exact source. No fact bodies or identities.
+#[derive(Debug, serde::Serialize)]
+pub struct SourceCoverage {
+    pub current: i64,
+    pub pinned: i64,
+    pub with_actor: i64,
+    pub with_source: i64,
+    pub replaced: i64,
+}
+
 impl SqliteStore {
+    fn open_read_only(path: &Path) -> Result<Connection> {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
+            |source| AideMemoError::StoreOpen {
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            },
+        )
+    }
+
+    /// Match screened content against the exact source, including superseded facts.
+    /// Each result corresponds to the same position in the input iterator.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn known_contents<'a>(
+        path: &Path,
+        source_id: &str,
+        contents: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<bool>> {
+        let conn = Self::open_read_only(path)?;
+        contents
+            .into_iter()
+            .map(|content| {
+                Self::fact_id_by_hash(&conn, Some(source_id), &sha256_hex(content))
+                    .map(|id| id.is_some())
+            })
+            .collect()
+    }
+
+    /// Inspect one existing source without running migrations or loading a model.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn source_coverage(path: &Path, source_id: &str) -> Result<SourceCoverage> {
+        let conn = Self::open_read_only(path)?;
+        conn.query_row(
+            "SELECT count(*) FILTER (WHERE superseded_at IS NULL),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND pinned = 1),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND trim(record_json ->> 'actor_id') != ''),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND trim(record_json ->> 'source') != ''),
+                    count(*) FILTER (WHERE superseded_at IS NOT NULL)
+             FROM facts WHERE source_id = ?1",
+            [source_id],
+            |row| Ok(SourceCoverage {
+                current: row.get(0)?, pinned: row.get(1)?, with_actor: row.get(2)?,
+                with_source: row.get(3)?, replaced: row.get(4)?,
+            }),
+        ).map_err(|e| sqlite_read("facts", "source coverage", e))
+    }
+
     /// Open or create a SQLite store.
     ///
     /// # Errors

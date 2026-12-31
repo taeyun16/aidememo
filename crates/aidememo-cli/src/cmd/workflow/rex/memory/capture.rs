@@ -43,9 +43,25 @@ pub(super) fn candidates() -> Result<Vec<(FactType, String)>> {
         if raw.starts_with("    ") || raw.starts_with('\t') {
             continue;
         }
-        let line = line.strip_prefix("- ").unwrap_or(line);
+        let line = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line);
         let Some((label, body)) = line.split_once([':', '：']) else {
             continue;
+        };
+        // Accept **Decision:** text and **Decision**: text, but never
+        // treat a partially marked-up sentence as an explicit label.
+        let (label, body) = if let Some(label) = label.strip_prefix("**") {
+            if let Some(label) = label.strip_suffix("**") {
+                (label, body)
+            } else if let Some(body) = body.strip_prefix("**") {
+                (label, body)
+            } else {
+                continue;
+            }
+        } else {
+            (label, body)
         };
         let kind = match label.trim_end().to_ascii_lowercase().as_str() {
             "decision" | "결정" => FactType::Decision,

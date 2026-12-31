@@ -2440,9 +2440,9 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
     assert!(String::from_utf8_lossy(&conflict.stderr).contains("another memory capture hook"));
     let event = serde_json::json!({
         "hook_event_name":"Stop","cwd":home,"source_id":"foreign","transcript_path":"ignored",
-        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n- 교훈: 검증을 먼저 진행합니다.\nDecision: Keep UTC\nError: detect retries\nDecision: fourth"
+        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n**Decision: Ignore broken marker\n- **교훈:** 검증을 먼저 진행합니다.\n* **Decision**： Keep UTC\nError: detect retries\nDecision: fourth"
     });
-    for _ in 0..2 {
+    let capture = || {
         let mut child = Command::new("/bin/sh")
             .args(["-c", &command])
             .current_dir(home)
@@ -2457,7 +2457,9 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
             .unwrap();
         writeln!(child.stdin.take().unwrap(), "{event}").unwrap();
         assert!(child.wait().unwrap().success());
-    }
+    };
+    capture();
+    capture();
     let pending = run(&["rex", "memory", "pending"]);
     let items = pending.as_array().unwrap();
     assert_eq!(items.len(), 3);
@@ -2467,11 +2469,14 @@ echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
             .iter()
             .any(|s| s["fact_type"] == "lesson" && s["summary"] == "검증을 먼저 진행합니다.")
     );
+    assert!(items.iter().any(|s| s["summary"] == "Keep UTC"));
     assert!(!pending.to_string().contains("sk-proj-"));
     assert!(!pending.to_string().contains("example"));
     assert_eq!(run(&["stats"])["fact_count"], 0);
     run(&["rex", "memory", "approve", items[0]["id"].as_str().unwrap()]);
     assert_eq!(run(&["stats"])["fact_count"], 1);
+    capture();
+    assert_eq!(run(&["rex", "memory", "audit"])["pending"], 2);
     assert_eq!(run(&[&hook[..], &["--remove"]].concat())["changed"], true);
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(profile).unwrap()).unwrap(),

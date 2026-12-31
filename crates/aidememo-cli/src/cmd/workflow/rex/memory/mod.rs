@@ -24,6 +24,9 @@ pub enum MemorySub {
     /// Show pane and cache counts without memory contents
     #[bpaf(command("status"))]
     Status,
+    /// Count current facts, references and pending suggestions in this write scope
+    #[bpaf(command("audit"))]
+    Audit,
     /// Stop only this store's observer
     #[bpaf(command("stop"))]
     Stop,
@@ -57,6 +60,9 @@ pub enum MemorySub {
     /// Commit a reviewed suggestion in its original scope
     #[bpaf(command("approve"))]
     Approve {
+        /// Evidence for this fact, such as a relative document path or git revision
+        #[bpaf(long("source"), argument("REF"))]
+        reference: Option<String>,
         /// Exclude this new fact from Rex project sharing
         #[bpaf(long("local-only"), switch)]
         local_only: bool,

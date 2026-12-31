@@ -40,8 +40,12 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
         "an existing local memory store is required"
     );
     let scope = topology::resolve_rex_scope(store, config);
-    let source = env_nonempty("AIDEMEMO_SOURCE_ID").or(scope.write_source_id);
-    let source = primary_write_source_id(source.as_deref())
+    let explicit = env_nonempty("AIDEMEMO_SOURCE_ID");
+    let source = explicit
+        .as_ref()
+        .or(scope.write_source_id.as_ref())
+        .map(String::as_str);
+    let source = primary_write_source_id(source)
         .filter(|s| s != "*" && !s.eq_ignore_ascii_case("global"))
         .ok_or_else(|| {
             anyhow::anyhow!("a scoped pane, workspace or AIDEMEMO_SOURCE_ID is required")
@@ -96,13 +100,18 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
             return Ok(json!({"queued":0}));
         }
         lock.lock()?;
+        let known = aidememo_core::sqlite_store::SqliteStore::known_contents(
+            store,
+            &source,
+            candidates.iter().map(|(_, summary)| summary.as_str()),
+        )?;
         let items = pending()?;
         let mut queued = 0;
-        for (kind, summary) in candidates {
+        for ((kind, summary), exists) in candidates.into_iter().zip(known) {
             if items.len() + queued >= 50 {
                 break;
             }
-            if !items.iter().any(|s| s.summary == summary) {
+            if !exists && !items.iter().any(|s| s.summary == summary) {
                 publish(kind, summary)?;
                 queued += 1;
             }
@@ -141,6 +150,26 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
             let id = publish(kind, summary)?;
             Ok(json!({"id":id.to_string(),"source_id":source,"pending":true}))
         }
+        MemorySub::Audit => {
+            let workspace = crate::cmd::project::workspace_source(config, store);
+            let origin = if explicit.is_some() {
+                "environment"
+            } else if scope.session_id.is_some() || !scope.linked_sources.is_empty() {
+                "binding"
+            } else if workspace.as_ref() == Some(&source) {
+                "workspace"
+            } else {
+                "pane"
+            };
+            let count = pending()?.len();
+            drop(lock);
+            let coverage =
+                aidememo_core::sqlite_store::SqliteStore::source_coverage(store, &source)?;
+            Ok(
+                json!({"source_id":source,"origin":origin,"workspace":workspace,
+                     "coverage":coverage,"pending":count}),
+            )
+        }
         MemorySub::Pending => Ok(json!(pending()?)),
         MemorySub::Approve { ref id, .. } | MemorySub::Discard { ref id } => {
             let id = id.parse::<ulid::Ulid>()?;
@@ -150,7 +179,25 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                 item.id == id && belongs(&item),
                 "suggestion belongs to a different store or scope"
             );
-            let fact_id = if let MemorySub::Approve { local_only, .. } = sub {
+            let fact_id = if let MemorySub::Approve {
+                local_only,
+                reference,
+                ..
+            } = sub
+            {
+                if let Some(value) = &reference {
+                    ensure!(
+                        !value.trim().is_empty()
+                            && value.trim() == value
+                            && value.len() <= 512
+                            && !value.chars().any(char::is_control)
+                            && !value.starts_with(['/', '~'])
+                            && !value.contains(['?', '@', '\\'])
+                            && !value.split('/').any(|part| part == "..")
+                            && !aidememo_core::privacy::contains_local_secret(value),
+                        "use a non-sensitive document reference or commit (1–512 bytes)"
+                    );
+                }
                 let wiki = AideMemo::open(store, config.clone())?;
                 let mut tags = vec!["rex-reviewed".into()];
                 if local_only {
@@ -161,16 +208,25 @@ pub(super) fn run(sub: MemorySub, store: &Path, config: &Config) -> Result<Value
                     fact_type: Some(item.fact_type),
                     source_id: Some(source.clone()),
                     actor_id: item.actor_id,
+                    source: reference.clone(),
                     tags: Some(tags),
                     observed_at: Some(item.created_at),
                     ..Default::default()
                 })?;
+                let fact = wiki.fact_get(&saved)?;
+                ensure!(
+                    fact.superseded_at.is_none(),
+                    "an identical fact was superseded, suggestion kept"
+                );
+                if let Some(value) = reference {
+                    ensure!(
+                        fact.source.as_deref() == Some(value.as_str()),
+                        "an identical fact has different evidence, suggestion kept"
+                    );
+                }
                 if local_only {
                     ensure!(
-                        wiki.fact_get(&saved)?
-                            .tags
-                            .iter()
-                            .any(|t| t == "local-only"),
+                        fact.tags.iter().any(|t| t == "local-only"),
                         "an identical fact already exists without local-only, suggestion kept"
                     );
                 }

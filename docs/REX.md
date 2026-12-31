@@ -177,6 +177,24 @@ aidememo rex memory approve ID
 aidememo rex memory discard ID
 ```
 
+In **View Pane Memory**, select the count of current facts for **Memory Audit**.
+The same counts are available from `aidememo --json rex memory audit` on Unix.
+The audit covers the primary write source only, even with linked reads. It
+shows how that source was chosen, how many records were replaced, how many
+current facts are pinned or have an author or reference, and how many
+suggestions await review. Counts measure field presence. Check the actual
+evidence before relying on a decision.
+
+Use **Review Memory… → Save with reference…** or
+`aidememo rex memory approve --source docs/adr.md#utc ID` for a reviewed
+document or commit reference. Add `--local-only` to keep a new fact on this Mac.
+References stay local in selected project sharing. Set `AIDEMEMO_ACTOR_ID`
+when suggesting a fact to identify its author. Approval preserves that identity
+and the observation time. A matching older record with different evidence
+leaves the suggestion pending. Automatic capture recognizes bold labels such
+as `**Lesson:**` and `**교훈:**` and skips exact text already saved in the same source,
+including superseded records.
+
 ### Reviewed Stop hooks and local inbox profiles
 
 On Unix, use an installed binary and preview the profile change first.
