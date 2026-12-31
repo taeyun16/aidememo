@@ -146,6 +146,12 @@ backend port에 대한 직접 접근을 제한하세요.
 | `aidememo_fact_add` | 새 팩트 하나를 배웠을 때 |
 | `aidememo_fact_add_many` | 여러 팩트를 배워 배치로 기록해야 할 때 |
 
+짧은 시작 프롬프트에는 다음과 같이 주제와 출력 옵션을 지정해 `aidememo_context`를 호출합니다. 텍스트는 주제 검색 결과부터 표시하고 같은 기록 ID를 한 번만 보여 줍니다. 글자 제한은 생략 표시까지 포함한 유니코드 문자 수이며 토큰 수와 다릅니다. 어휘 검색만 사용하려면 `bm25_only: true`를 추가합니다. 전체 ID와 메타데이터가 필요하면 기본 JSON 형식을 사용합니다.
+
+```json
+{"topic":"Rex","format":"text","limit":5,"preview_chars":120,"max_chars":1500}
+```
+
 ## 권장 에이전트 패턴
 
 티켓을 시작할 때:

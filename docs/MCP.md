@@ -147,6 +147,12 @@ Most agent workflows only need these tools:
 | `aidememo_fact_add` | The agent learned a new fact |
 | `aidememo_fact_add_many` | The agent learned several facts and should batch them |
 
+For a short opening prompt, call `aidememo_context` with a topic and the options below. Text shows ranked hits first and renders each fact ID once. The character limit includes the truncation marker and counts Unicode characters. It does not measure tokens. Use `bm25_only: true` for lexical searches. Use the default JSON format for complete IDs and metadata.
+
+```json
+{"topic":"Rex","format":"text","limit":5,"preview_chars":120,"max_chars":1500}
+```
+
 ## Recommended agent pattern
 
 At the start of a ticket:

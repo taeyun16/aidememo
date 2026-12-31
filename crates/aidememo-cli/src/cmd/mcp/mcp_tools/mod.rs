@@ -209,15 +209,29 @@ pub(super) fn short_id_suffix(id: &str) -> String {
 }
 
 pub(super) fn trim_markdown_to_budget(out: &mut String, budget: Option<usize>) {
-    if let Some(b) = budget
-        && out.len() > b
+    let Some(limit) = budget else { return };
+    if out.chars().count() <= limit {
+        return;
+    }
+    // max_chars counts Unicode scalar values, not UTF-8 bytes. Bound even
+    // a single overlong first line and budgets smaller than the marker.
+    const MARKER: &str = "\n… (truncated)\n";
+    let marker = if limit > MARKER.chars().count() * 2 {
+        MARKER
+    } else {
+        "…"
+    };
+    let keep = limit.saturating_sub(marker.chars().count());
+    if let Some((end, _)) = out.char_indices().nth(keep) {
+        out.truncate(end);
+    }
+    if let Some(pos) = out.rfind('\n')
+        && out[..pos].chars().count() >= keep / 2
     {
-        while out.len() > b.saturating_sub(20)
-            && let Some(idx) = out.rfind('\n')
-        {
-            out.truncate(idx);
-        }
-        out.push_str("\n… (truncated)\n");
+        out.truncate(pos);
+    }
+    if limit > 0 {
+        out.push_str(marker);
     }
 }
 
