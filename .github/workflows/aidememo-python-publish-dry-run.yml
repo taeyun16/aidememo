@@ -16,6 +16,7 @@ env:
   CARGO_NET_RETRY: 10
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   RUSTUP_MAX_RETRIES: 10
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 permissions:
   contents: read
@@ -26,22 +27,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.13"
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.100.0
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: aidememo-python-publish-dry-run-v1
 
       - name: install uv
         run: python -m pip install "uv==0.11.21"
 
-      - name: publish dry-run
-        run: scripts/aidememo-python-publish-dry-run.sh
+      # Keep dry-run aligned with aidememo-python-publish.yml: manylinux_2_34
+      # via maturin-action so PyPI rejects of linux_x86_64 are caught here.
+      - name: build manylinux wheel and sdist
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.14.0
+          manylinux: "2_34"
+          rust-toolchain: "1.100.0"
+          working-directory: crates/aidememo-python
+          args: >-
+            --release --sdist
+            -i python3.13
+            --out ../../dist
+            --compatibility pypi
+
+      - name: validate publish payload
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("crates/aidememo-python/pyproject.toml","rb"))["project"]["version"])')"
+          scripts/aidememo-python-version.sh
+          python3 scripts/aidememo_python_publish_check.py dist "$VERSION"

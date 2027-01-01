@@ -177,7 +177,51 @@ venv_dir="$tmp_dir/venv"
 mkdir -p "$dist_dir"
 
 run_labeled "create virtualenv" "$ROOT_DIR/scripts/uv.sh" venv --seed -p "$PYO3_PYTHON" "$venv_dir"
-run_labeled "maturin build --release --sdist" bash -lc "cd '$PY_DIR' && '$ROOT_DIR/scripts/maturin.sh' build --release --sdist -i '$venv_dir/bin/python' -o '$dist_dir'"
+
+# Host Linux glibc on modern runners is newer than manylinux; a plain maturin
+# build emits linux_x86_64 which PyPI rejects. Prefer the manylinux_2_34
+# container when Docker is available so local/CI dry-runs match publish.yml.
+build_linux_manylinux() {
+    local image="${AIDEMEMO_PYTHON_MANYLINUX_IMAGE:-quay.io/pypa/manylinux_2_34_x86_64:latest}"
+    local rel_dist
+    rel_dist="$(python3 - "$ROOT_DIR" "$dist_dir" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]).resolve()
+dist = Path(sys.argv[2]).resolve()
+print(dist.relative_to(root).as_posix())
+PY
+)"
+    docker run --rm \
+        -v "$ROOT_DIR:/io:rw" \
+        -e CARGO_HOME=/io/.cargo-manylinux \
+        -e CARGO_TARGET_DIR=/io/target-manylinux \
+        "$image" \
+        bash -lc "
+set -euo pipefail
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+# shellcheck disable=SC1091
+source \"\$HOME/.cargo/env\"
+/opt/python/cp313-cp313/bin/python -m pip install --upgrade pip
+/opt/python/cp313-cp313/bin/python -m pip install 'maturin==1.14.0'
+cd /io/crates/aidememo-python
+/opt/python/cp313-cp313/bin/maturin build --release --sdist \
+  -i /opt/python/cp313-cp313/bin/python \
+  -o /io/${rel_dist} \
+  --manylinux 2_34 \
+  --compatibility pypi
+"
+}
+
+if [[ "$(uname -s)" == "Linux" ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        record_fail "manylinux docker" "Linux PyPI wheels require Docker (manylinux_2_34); install Docker or use the GitHub publish dry-run workflow"
+        exit 1
+    fi
+    run_labeled "maturin build manylinux_2_34 --release --sdist" build_linux_manylinux
+else
+    run_labeled "maturin build --release --sdist" bash -lc "cd '$PY_DIR' && '$ROOT_DIR/scripts/maturin.sh' build --release --sdist -i '$venv_dir/bin/python' -o '$dist_dir'"
+fi
 run_labeled "validate publish payload" "$ROOT_DIR/scripts/aidememo_python_publish_check.py" "$dist_dir" "$version"
 
 echo "OK: aidememo-python publish dry-run passed"
