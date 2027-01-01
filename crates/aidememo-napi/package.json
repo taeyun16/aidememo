@@ -1,6 +1,6 @@
 {
   "name": "aidememo-napi",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Local-first agent memory and knowledge graph for Node.js with SQLite, BM25, semantic search, and native N-API bindings",
   "main": "index.js",
   "types": "index.d.ts",
