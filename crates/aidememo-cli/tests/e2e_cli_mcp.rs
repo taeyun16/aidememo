@@ -17,6 +17,7 @@ const ISOLATED_ENVS: &[&str] = &[
     "AIDEMEMO_ACTOR_ID",
     "AIDEMEMO_MCP_AUTH_TOKEN",
     "AIDEMEMO_MCP_AUTH_BINDINGS_FILE",
+    "AIDEMEMO_MCP_MODEL_IDLE_SECS",
     "HERMES_KANBAN_TASK",
     "HERMES_KANBAN_BOARD",
     "REX_BLOCK",
@@ -438,6 +439,78 @@ fn e2e_stdio_mcp_exposes_29_tools_and_analytics_calls() {
     assert!(mcp_tool_payload(&responses[2])["id"].as_str().is_some());
     assert_eq!(mcp_tool_payload(&responses[3])["fact_count"], 1);
     assert_eq!(mcp_tool_payload(&responses[4])["rows"][0][0], 1);
+}
+
+#[test]
+fn stdio_releases_idle_model_across_pings_and_partial_frames() -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader};
+
+    let c = TestCtx::new("idle.sqlite");
+    // A two-token, one-dimensional local model. No network or model cache required.
+    let model = c.path("model");
+    fs::create_dir(&model)?;
+    let tokenizer = model.join("tokenizer.json");
+    let vocab =
+        r#"{"model":{"type":"WordLevel","vocab":{"[UNK]":0,"walnut":1},"unk_token":"[UNK]"}}"#;
+    fs::write(&tokenizer, vocab)?;
+    fs::write(model.join("config.json"), "{}")?;
+    let header = br#"{"embeddings":{"dtype":"F32","shape":[2,1],"data_offsets":[0,8]}}"#;
+    let mut weights = (header.len() as u64).to_le_bytes().to_vec();
+    weights.extend(header);
+    weights.extend(0f32.to_le_bytes());
+    weights.extend(1f32.to_le_bytes());
+    fs::write(model.join("model.safetensors"), weights)?;
+    let mut cfg = aidememo_core::Config::default();
+    cfg.model.name = model.display().to_string();
+    cfg.model.auto_download = false;
+    cfg.save_to(&c.home.join(".aidememo/config.toml"))
+        .expect("config");
+    let mut child = ChildGuard(
+        c.cmd(&c.store)
+            .arg("mcp")
+            .env("AIDEMEMO_MCP_MODEL_IDLE_SECS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let mut input = child.0.stdin.take().expect("stdin");
+    let mut output = BufReader::new(child.0.stdout.take().expect("stdout")).lines();
+    let mut read = || -> Value {
+        serde_json::from_str(&output.next().expect("response").expect("read")).expect("JSON")
+    };
+    let search = mcp_call_req(
+        1,
+        "aidememo_search",
+        json!({"query":"walnut","auto_hybrid":false}),
+    );
+    // An empty scope must not even try to open the model.
+    fs::remove_file(&tokenizer)?;
+    writeln!(input, "{search}")?;
+    assert_eq!(mcp_tool_payload(&read())["results"], json!([]));
+    fs::write(&tokenizer, vocab)?;
+    let add = mcp_call_req(3, "aidememo_fact_add", json!({"content":"walnut"}));
+    writeln!(input, "{add}")?;
+    assert!(mcp_tool_payload(&read())["id"].is_string());
+    writeln!(input, "{search}")?;
+    assert_eq!(mcp_tool_payload(&read())["results"][0]["content"], "walnut");
+    fs::remove_file(&tokenizer)?;
+    // A ping halfway through the idle interval must not postpone eviction.
+    std::thread::sleep(Duration::from_millis(600));
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","method":"ping","id":2}))?;
+    assert_eq!(read()["id"], 2);
+    let frame = search.to_string();
+    write!(input, "{}", &frame[..8])?;
+    std::thread::sleep(Duration::from_millis(700));
+    writeln!(input, "{}", &frame[8..])?;
+    let response = read();
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    fs::write(&tokenizer, vocab)?;
+    writeln!(input, "{search}")?;
+    assert!(mcp_tool_payload(&read())["results"].is_array());
+    drop(input);
+    assert!(child.0.wait()?.success());
+    Ok(())
 }
 
 #[test]

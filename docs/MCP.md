@@ -54,11 +54,18 @@ user` for Claude Code, plus Codex, Cursor, OpenCode, Antigravity, and Hermes),
 install `~/.agents/skills/aidememo` and `SessionStart` hooks, and promote the
 default store to `~/.aidememo/store.sqlite` with `store.lock_retry_ms = 5000`.
 
-When `aidememo mcp` runs inside a Rex pane (`REX_BLOCK`) without an explicit
-`AIDEMEMO_SOURCE_ID` or tool `source_id`, it automatically scopes writes to
-`rex-tab:<window_id>`, merges linked tab/session namespaces with `|` on reads,
-and attaches `session_id` to `aidememo_fact_add` / `aidememo_fact_add_many`
-when bound. When `rex.role = "client"` and the configured Primary is reachable,
+Inside a Rex pane (`REX_BLOCK`), `aidememo mcp` honors explicit `source_id`
+and `AIDEMEMO_SOURCE_ID` overrides. Without a session binding or linked tabs,
+the deepest matching workspace or worktree on the same store supplies the
+project source. The fallback write scope is `rex-tab:<window_id>`. Linked
+reads merge sources with `|`. Bound sessions attach `session_id` to
+`aidememo_fact_add` and `aidememo_fact_add_many`.
+
+On Unix, `aidememo mcp --shared enable` enables a local model worker.
+`aidememo rex share status` reports separately configured project exchanges
+between machines. See [Operations](OPERATIONS.md) and [Rex setup](REX.md).
+
+When `rex.role = "client"` and the configured Primary is reachable,
 stdio `tools/call` requests (except local `topology` and `hosts` queries)
 forward to the Primary HTTP MCP endpoint automatically.
 
@@ -139,6 +146,14 @@ Most agent workflows only need these tools:
 | `aidememo_profile_export` | The agent needs a compact read-only project profile |
 | `aidememo_fact_add` | The agent learned a new fact |
 | `aidememo_fact_add_many` | The agent learned several facts and should batch them |
+
+For a short opening prompt, call `aidememo_context` with a topic and the options below. Text shows ranked hits first and renders each fact ID once. The character limit includes the truncation marker and counts Unicode characters. It does not measure tokens. Use `bm25_only: true` for lexical searches. Use the default JSON format for complete IDs and metadata.
+
+```json
+{"topic":"Rex","format":"text","limit":5,"preview_chars":120,"max_chars":1500}
+```
+
+For Korean technical questions, lexical search keeps the original words, recognizes particles attached to names such as PostgreSQL, and adds up to 16 terms from a small local engineering glossary. For example, 백업 can also find backup. This works with `bm25_only` and the lexical part of hybrid search. The embedding model still receives the original question. With multiple result slots, hybrid fusion keeps the best lexical hit if it matches English terms for at least two distinct glossary concepts. This fallback can use the last slot.
 
 ## Recommended agent pattern
 

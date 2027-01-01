@@ -4,6 +4,7 @@
 //! persistent FTS5 (`unicode61` + `trigram` + short-query fallback), and
 //! read-only SQL analytics.
 
+pub(crate) mod korean;
 pub mod migrate;
 mod ops;
 mod relations;
@@ -37,7 +38,84 @@ pub struct SqliteStore {
     path: PathBuf,
 }
 
+/// Current fact counts for one exact source. No fact bodies or identities.
+#[derive(Debug, serde::Serialize)]
+pub struct SourceCoverage {
+    pub current: i64,
+    pub pinned: i64,
+    pub with_actor: i64,
+    pub with_source: i64,
+    pub replaced: i64,
+}
+
 impl SqliteStore {
+    fn open_read_only(path: &Path) -> Result<Connection> {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
+            |source| AideMemoError::StoreOpen {
+                path: path.to_path_buf(),
+                source: Box::new(source),
+            },
+        )
+    }
+
+    /// Match screened content against the exact source, including superseded facts.
+    /// Each result corresponds to the same position in the input iterator.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn known_contents<'a>(
+        path: &Path,
+        source_id: &str,
+        contents: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<bool>> {
+        let conn = Self::open_read_only(path)?;
+        contents
+            .into_iter()
+            .map(|content| {
+                Self::fact_id_by_hash(&conn, Some(source_id), &sha256_hex(content))
+                    .map(|id| id.is_some())
+            })
+            .collect()
+    }
+
+    /// Count (helpful, unhelpful) search ratings on current facts in an exact source.
+    /// One rating per search session and fact. A read alone never counts as a rating.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn source_ratings(path: &Path, source_id: &str) -> Result<(i64, i64)> {
+        let conn = Self::open_read_only(path)?;
+        conn.query_row(
+            "SELECT count(*) FILTER (WHERE r.helpful = 1), count(*) FILTER (WHERE r.helpful = 0)
+             FROM facts f JOIN search_feedback r ON r.fact_id = f.id
+             WHERE f.source_id = ?1 AND f.superseded_at IS NULL",
+            [source_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| sqlite_read("search_feedback", "source ratings", e))
+    }
+
+    /// Inspect one existing source without running migrations or loading a model.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or queried.
+    pub fn source_coverage(path: &Path, source_id: &str) -> Result<SourceCoverage> {
+        let conn = Self::open_read_only(path)?;
+        conn.query_row(
+            "SELECT count(*) FILTER (WHERE superseded_at IS NULL),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND pinned = 1),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND trim(record_json ->> 'actor_id') != ''),
+                    count(*) FILTER (WHERE superseded_at IS NULL AND trim(record_json ->> 'source') != ''),
+                    count(*) FILTER (WHERE superseded_at IS NOT NULL)
+             FROM facts WHERE source_id = ?1",
+            [source_id],
+            |row| Ok(SourceCoverage {
+                current: row.get(0)?, pinned: row.get(1)?, with_actor: row.get(2)?,
+                with_source: row.get(3)?, replaced: row.get(4)?,
+            }),
+        ).map_err(|e| sqlite_read("facts", "source coverage", e))
+    }
+
     /// Open or create a SQLite store.
     ///
     /// # Errors
@@ -102,6 +180,13 @@ impl SqliteStore {
         sqlite_lock_retry(lock_retry_ms, || {
             let conn = self.conn.lock();
             op(&conn)
+        })
+    }
+
+    pub(crate) fn data_version(&self) -> Result<i64> {
+        self.with_conn_retry(|conn| {
+            conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+                .map_err(|e| sqlite_read("pragma", "data_version", e))
         })
     }
 
@@ -878,6 +963,37 @@ impl SqliteStore {
         Ok(existing)
     }
 
+    /// Check source visibility without loading or deserializing the facts.
+    /// Stored source IDs are normalized on write. Blank filters are unscoped.
+    #[cfg(feature = "semantic")]
+    pub(crate) fn has_facts_in_scope(&self, scope: Option<&str>) -> Result<bool> {
+        let conn = self.conn.lock();
+        let read_error = |source| sqlite_read("facts", "<scope>", source);
+        let mut sources = scope
+            .unwrap_or_default()
+            .split(crate::types::LINKED_SOURCE_DELIM)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .peekable();
+        if sources.peek().is_none() {
+            return conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM facts)", [], |row| row.get(0))
+                .map_err(read_error);
+        }
+        let mut stmt = conn
+            .prepare("SELECT EXISTS(SELECT 1 FROM facts WHERE source_id = ?1)")
+            .map_err(read_error)?;
+        for source in sources {
+            if stmt
+                .query_row([source], |row| row.get::<_, bool>(0))
+                .map_err(read_error)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// List facts with filters.
     ///
     /// # Errors
@@ -930,6 +1046,34 @@ impl SqliteStore {
                 )));
             }
             Self::update_fact_record(tx, &record)
+        })
+    }
+
+    pub(crate) fn supersede_if_unchanged(
+        &self,
+        previous: &FactRecord,
+        replacement: &FactRecord,
+    ) -> Result<bool> {
+        if previous.id == replacement.id
+            || previous.source_id != replacement.source_id
+            || previous.superseded_at.is_some()
+            || replacement.superseded_at.is_some()
+            || previous.pinned
+        {
+            return Ok(false);
+        }
+        self.with_immediate_tx("facts", |tx| {
+            let mut old = Self::get_fact_record(tx, &previous.id)?;
+            if &old != previous || &Self::get_fact_record(tx, &replacement.id)? != replacement {
+                return Ok(false);
+            }
+            old.update(FactUpdate {
+                superseded_at: Some(crate::time::current_epoch_ms()),
+                superseded_by: Some(replacement.id),
+                ..Default::default()
+            });
+            Self::update_fact_record(tx, &old)?;
+            Ok(true)
         })
     }
 

@@ -128,6 +128,9 @@ DOC_CONTENT_REQUIREMENTS = [
             "aidememo rex join",
             "aidememo rex sync",
             "aidememo_prime_pane",
+            "aidememo rex memory approve --local-only",
+            "aidememo rex share sync",
+            "scripts/rex-share-launchd.py",
         ],
     ),
     (
@@ -528,6 +531,25 @@ def public_files_for_count_claims() -> list[Path]:
     for pattern in COUNT_CLAIM_GLOBS:
         files.extend(ROOT.glob(pattern))
     return sorted({p for p in files if p.is_file() and ".git" not in p.parts and "target" not in p.parts})
+
+
+def check_rex_palette() -> list[str]:
+    errors = []
+    plugin = (ROOT / "plugins/rex/aidememo.lua").read_text(encoding="utf-8")
+    bundled = ROOT / "crates/aidememo-cli/assets/rex/aidememo.lua"
+    if bundled.read_text(encoding="utf-8") != plugin:
+        errors.append("Bundled Rex palette differs from plugins/rex/aidememo.lua")
+    actions = set(re.findall(r'^\s*name\s*=\s*"(aidememo_[a-z_]+)"', plugin, re.M))
+    if not actions:
+        errors.append("Could not identify Rex palette actions")
+    for path in (REX_DOC, ROOT / "plugins/rex/README.md"):
+        rows = set(re.findall(r"^\| `(aidememo_[a-z_]+)` \|", path.read_text(encoding="utf-8"), re.M))
+        if rows != actions:
+            errors.append(
+                f"{path.relative_to(ROOT)} palette mismatch: "
+                f"missing={sorted(actions - rows)}, extra={sorted(rows - actions)}"
+            )
+    return errors
 
 
 def check_feature_inventory(binary: Path) -> list[str]:
@@ -1151,6 +1173,7 @@ def main() -> int:
     errors.extend(check_count_claim_self_test())
     errors.extend(check_mermaid_content_self_test())
     errors.extend(check_feature_inventory(binary))
+    errors.extend(check_rex_palette())
     errors.extend(
         check_count_claims(
             cli_count=cli_count,

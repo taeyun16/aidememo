@@ -271,6 +271,12 @@ fn span_priority(label: &str) -> u8 {
     }
 }
 
+/// Check known credential prefixes without contacting a configured sidecar.
+#[must_use]
+pub fn contains_local_secret(content: &str) -> bool {
+    !detect_local_secret_spans(content).is_empty()
+}
+
 fn detect_local_secret_spans(content: &str) -> Vec<DetectedSpan> {
     const PREFIXES: &[(&str, usize)] = &[
         ("github_pat_", 20),

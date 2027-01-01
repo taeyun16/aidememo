@@ -43,7 +43,9 @@ aidememo rex setup --force
 2. 별도 저장소 지정이 없는 기본 `store.path`를 호스트 공용 `~/.aidememo/store.sqlite`로 승격(및 `store.lock_retry_ms = 5000`)해 모든 레포·탭의 CLI/MCP가 단일 SQLite WAL 원장을 공유하면서 탭별(`rex-tab:<window_id>`)로 자동 격리되도록 맞춥니다.
 3. 설치된 에이전트(`claude`, `codex`, `cursor`, `opencode`, `antigravity`, `pi` 등)를 감지해 번들 스킬(`~/.agents/skills/aidememo` 포함), 전역 MCP(`claude`는 `-s user`), 그리고 Claude Code / Codex용 `SessionStart` 훅(`aidememo rex session-start`)을 일괄 등록합니다.
 
-이미 열려 있는 대화형 에이전트 패인에서는 `/mcp` 재연결을 하거나 팔레트 액션 `AideMemo: Prime Current Agent Pane`(`aidememo_prime_pane`)을 실행해 현재 탭 컨텍스트를 즉시 불러올 수 있습니다.
+이미 열린 창에서는 **View Pane Memory**로 현재 기억을 확인하세요. **Prime Current Agent Pane**은 에이전트에게 프롬프트를 보냅니다. MCP 설정을 새로 적용할 때는 클라이언트의 재연결 기능을 사용하세요.
+
+**Review Memory…**에서 제안을 검토하고 **Project Sharing…**에서 두 머신의 공유 상태를 확인합니다. 선택한 프로젝트만 교환하려면 클라이언트에서 `aidememo rex share sync`를 사용하세요. `aidememo rex sync`는 모든 출처의 변경 사항을 양방향으로 전송합니다. [설정 안내](../docs/REX.md)를 참고하세요.
 
 설정 검증 및 리로드:
 
@@ -52,9 +54,10 @@ rex config check
 rex config reload
 ```
 
-이제 커맨드 팔레트에 8개 액션(`aidememo_search`, `aidememo_remember`,
+이제 커맨드 팔레트에 12개 액션(`aidememo_search`, `aidememo_remember`,
 `aidememo_handoff_board`, `aidememo_session_canvas`, `aidememo_workspace`,
-`aidememo_tab_link`, `aidememo_hosts`, `aidememo_prime_pane`)과
+`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`, `aidememo_agent_mcp`,
+`aidememo_project_share`, `aidememo_review_memory`, `aidememo_prime_pane`)과
 `watch`, `mcp-serve`, `pending review`용 `resume.trust.aidememo_*` 규칙이
 등록됩니다. `aidememo.lua`는 팔레트 액션에서 `aidememo`를 실행할 때
 `REX_BLOCK`을 전달해 현재 탭 스코프를 정확히 해석합니다.

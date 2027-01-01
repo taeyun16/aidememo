@@ -34,6 +34,7 @@ pub struct AgentBootstrapEntry {
 }
 
 pub struct RexSetupArgs<'a> {
+    pub memory: bool,
     pub lua_module: &'a str,
     pub lua_events: &'a str,
     pub force: bool,
@@ -87,6 +88,7 @@ pub fn run_rex_setup(
     if args.print {
         return format_setup_print(
             &lua,
+            args.memory,
             &effective_store,
             will_update_lock_retry,
             &agents_bootstrapped,
@@ -100,10 +102,15 @@ pub fn run_rex_setup(
         config.save()?;
     }
     ensure_setup_store_initialized(&effective_store, &config)?;
+    let memory = if args.memory {
+        Some(crate::cmd::rex::memory::start(&effective_store)?)
+    } else {
+        None
+    };
     if args.json {
         return to_pretty_json(
             &serde_json::json!({
-                "ok": true, "force": args.force,
+                "ok": true, "force": args.force, "memory": memory,
                 "module_path": lua.module_path(),
                 "events_path": lua.events_path(),
                 "init_path": lua.init_path(),
@@ -118,12 +125,11 @@ pub fn run_rex_setup(
             "rex setup",
         );
     }
-    Ok(format_setup_human(
-        &lua,
-        &effective_store,
-        &config,
-        &agents_bootstrapped,
-    ))
+    let mut result = format_setup_human(&lua, &effective_store, &config, &agents_bootstrapped);
+    if memory.is_some() {
+        result.push_str("\nRex memory watcher started. Check with aidememo rex memory status");
+    }
+    Ok(result)
 }
 
 fn ensure_setup_store_initialized(store_path: &Path, config: &Config) -> Result<(), AideMemoError> {
@@ -139,6 +145,7 @@ fn ensure_setup_store_initialized(store_path: &Path, config: &Config) -> Result<
 
 fn format_setup_print(
     lua: &LuaSetupReport,
+    memory: bool,
     store_path: &Path,
     will_update_lock_retry: bool,
     agents: &[AgentBootstrapEntry],
@@ -147,7 +154,7 @@ fn format_setup_print(
     if json {
         return to_pretty_json(
             &serde_json::json!({
-                "print": true,
+                "print": true, "would_start_memory": memory,
                 "module_path": lua.module_path(),
                 "events_path": lua.events_path(),
                 "init_path": lua.init_path(),
@@ -165,7 +172,7 @@ fn format_setup_print(
         "store.lock_retry_ms already non-zero"
     };
     Ok(format!(
-        "Would write:\n  {}\n  {}\nWould update:\n  {}\n{}\nStore: {}\n{note}\nAgents: {}",
+        "Start memory watcher: {memory}\nWould write:\n  {}\n  {}\nWould update:\n  {}\n{}\nStore: {}\n{note}\nAgents: {}",
         lua.module_path(),
         lua.events_path(),
         lua.init_path(),

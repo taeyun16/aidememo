@@ -125,9 +125,20 @@ fn dispatch_knowledge(
         Command::Search(sub) => wiki::handle_search(store_path, config, sub, json),
         Command::Query(sub) => wiki::handle_query(store_path, config, sub, json),
         Command::Lint(sub) => wiki::handle_lint(store_path, config, sub, json),
-        Command::Recent(sub) => cmd::recent::run_recent(store_path, config, sub, json),
+        Command::Recent(sub) => {
+            let source = runtime::resolve_cli_source_id(None, false, store_path, &config);
+            cmd::recent::run_recent(store_path, config, sub, json, source)
+        }
         Command::Edit(sub) => cmd::edit::run_edit(store_path, config, sub, json),
-        Command::Graph(sub) => cmd::graph::run_graph(store_path, config, sub),
+        Command::Graph(mut sub) => {
+            sub.source_id = runtime::resolve_cli_source_id(
+                sub.source_id.as_deref(),
+                false,
+                store_path,
+                &config,
+            );
+            cmd::graph::run_graph(store_path, config, sub)
+        }
         Command::Overview(sub) => wiki::handle_overview(store_path, config, sub, json),
         Command::Extract(sub) => wiki::handle_extract(store_path, config, sub, json),
         Command::AutoRelate(sub) => wiki::handle_auto_relate(store_path, config, sub),
@@ -150,6 +161,7 @@ fn dispatch_workflow(
         Command::Pending(sub) => cmd::pending::run_pending(sub, store_path, config, json),
         Command::Rex(cmd::rex::RexSub::Sync) => sync::handle_rex_sync(store_path, config, json),
         Command::Rex(cmd::rex::RexSub::Setup {
+            memory,
             force,
             print,
             no_agents,
@@ -159,6 +171,7 @@ fn dispatch_workflow(
             store_path,
             config,
             cmd::setup::rex_bootstrap::RexSetupArgs {
+                memory,
                 lua_module: include_str!("../../assets/rex/aidememo.lua"),
                 lua_events: include_str!("../../assets/rex/aidememo-events.lua"),
                 force,
@@ -239,6 +252,15 @@ fn dispatch_ops(
         }
         Command::Mcp(sub) => {
             let path = sub.wiki_root.unwrap_or_else(|| store_path.to_path_buf());
+            if let Some(action) = sub.shared {
+                #[cfg(unix)]
+                return cmd::mcp::shared::manage(&path, config, &action)
+                    .map_err(|e| AideMemoError::Internal(format!("shared MCP: {e:#}")));
+                #[cfg(not(unix))]
+                return Err(AideMemoError::Internal(format!(
+                    "shared MCP ({action}) requires Unix"
+                )));
+            }
             cmd::mcp_stdio::run_mcp(path, config)
         }
         Command::McpInstall(sub) => {

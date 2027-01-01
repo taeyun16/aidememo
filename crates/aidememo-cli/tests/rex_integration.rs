@@ -30,10 +30,17 @@ fn base_cmd(home: &Path, config_path: &Path, store_path: &Path) -> Command {
     let mut cmd = Command::new(aidememo_bin());
     cmd.env("HOME", home)
         .env("AIDEMEMO_CONFIG", config_path)
+        // rex setup --force must never follow an inherited profile outside the test home.
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ANTIGRAVITY_CONFIG_DIR")
+        .env_remove("HERMES_HOME")
+        .env_remove("PI_CODING_AGENT_DIR")
         .env_remove("AIDEMEMO_STORE")
         .env_remove("AIDEMEMO_SESSION_ID")
         .env_remove("AIDEMEMO_SOURCE_ID")
         .env_remove("AIDEMEMO_ACTOR_ID")
+        .env_remove("AIDEMEMO_INBOX_ACTOR")
         .env_remove("AIDEMEMO_MCP_AUTH_TOKEN")
         .env_remove("AIDEMEMO_MCP_AUTH_BINDINGS_FILE")
         .env_remove("AIDEMEMO_OFFLINE")
@@ -603,6 +610,116 @@ fn mcp_stdio_batch(
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).expect("parse mcp json-rpc line"))
         .collect()
+}
+
+#[test]
+fn project_workspace_shares_facts_across_tabs_and_keeps_other_directories_isolated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let cfg = home.join(".aidememo/config.toml");
+    let store = home.join("wiki.sqlite");
+    let root = home.join("app");
+    let nested = root.join("src");
+    let other = home.join("app-two");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let rex = write_executable(
+        &home,
+        "rex",
+        r#"#!/bin/sh
+echo "{\"session_id\":\"s\",\"window_id\":\"w-$REX_BLOCK\",\"block_id\":\"$REX_BLOCK\"}"
+"#,
+    );
+    let run = |block: &str, cwd: &Path, db: &Path, args: &[&str]| {
+        let out = base_cmd(&home, &cfg, db)
+            .current_dir(cwd)
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("REX_BLOCK", block)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(
+        "a",
+        &root,
+        &store,
+        &[
+            "project",
+            "create",
+            "app",
+            "--workspace",
+            ".",
+            "--path",
+            store.to_str().unwrap(),
+        ],
+    );
+    let added = run(
+        "a",
+        &nested,
+        &store,
+        &["--json", "fact", "add", "project-marker"],
+    );
+    let fact: Value = serde_json::from_str(&added).unwrap();
+    run(
+        "b",
+        &root,
+        &store,
+        &["fact", "pin", fact["id"].as_str().unwrap()],
+    );
+    for i in 0..26 {
+        run("b", &root, &store, &["fact", "add", &format!("update {i}")]);
+    }
+    let start = ["--json", "rex", "session-start"];
+    let session: Value = serde_json::from_str(&run("b", &root, &store, &start)).unwrap();
+    assert_eq!(session["scope"]["write_source_id"], "app");
+    assert_eq!(session["recent_facts"][0]["preview"], "project-marker");
+    assert_eq!(session["recent_facts"].as_array().unwrap().len(), 3);
+    assert_eq!(session["recent_facts"][1]["preview"], "update 25");
+    let new: Value = serde_json::from_str(&run(
+        "b",
+        &root,
+        &store,
+        &["--json", "fact", "add", "replacement"],
+    ))
+    .unwrap();
+    run(
+        "a",
+        &nested,
+        &store,
+        &[
+            "fact",
+            "supersede",
+            fact["id"].as_str().unwrap(),
+            new["id"].as_str().unwrap(),
+        ],
+    );
+    for args in [
+        &["fact", "list", "--limit", "50"][..],
+        &["query", "--bm25-only", "marker"],
+        &["search", "--bm25-only", "marker"],
+    ] {
+        assert!(!run("a", &nested, &store, args).contains("project-marker"));
+    }
+    assert!(!run("a", &other, &store, &["recent", "--limit", "50"]).contains("replacement"));
+    assert!(!run("a", &other, &store, &["fact", "list", "--limit", "50"]).contains("replacement"));
+    assert!(
+        !run(
+            "a",
+            &nested,
+            &store,
+            &["fact", "list", "--source-id", "other", "--limit", "50"]
+        )
+        .contains("replacement")
+    );
+    let unrelated: Value =
+        serde_json::from_str(&run("a", &nested, &home.join("other.sqlite"), &start)).unwrap();
+    assert_eq!(unrelated["scope"]["write_source_id"], "rex-tab:w-a");
 }
 
 #[test]
@@ -1665,6 +1782,18 @@ fn rex_setup_auto_bootstraps_detected_agents_hooks_and_session_start_context_e2e
         .unwrap(),
     )
     .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        concat!(
+            "[mcp_servers.aidememo]\n",
+            "command = \"aidememo\"\n",
+            "args = [\"mcp\"]\n",
+            "env_vars = [\"USER_VAR\"]\n\n",
+            "[mcp_servers.aidememo.env]\n",
+            "USER_STATIC = \"preserved\"\n",
+        ),
+    )
+    .unwrap();
 
     let claude_log = tmp.path().join("claude_mcp.log");
     let fake_rex = write_executable(
@@ -1746,15 +1875,54 @@ echo '{}'
 
     let claude_calls = fs::read_to_string(&claude_log).unwrap();
     assert!(claude_calls.contains("mcp add -s user aidememo"));
+    assert!(claude_calls.contains("AIDEMEMO_INBOX_ACTOR=claude"));
     assert!(claude_calls.contains(expected_store.to_str().unwrap()));
 
     let codex_cfg = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
     assert!(codex_cfg.contains(expected_store.to_str().unwrap()));
+    let codex_toml: toml::Value = codex_cfg.parse().unwrap();
+    let codex_aidememo = &codex_toml["mcp_servers"]["aidememo"];
+    assert_eq!(
+        codex_aidememo["env"]["AIDEMEMO_INBOX_ACTOR"].as_str(),
+        Some("codex")
+    );
+    assert_eq!(
+        codex_aidememo["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["USER_VAR", "REX_BLOCK"]
+    );
+    assert_eq!(
+        codex_aidememo["env"]["USER_STATIC"].as_str(),
+        Some("preserved")
+    );
     let agy_cfg = fs::read_to_string(home.join(".gemini/antigravity/mcp_config.json")).unwrap();
     assert!(agy_cfg.contains(expected_store.to_str().unwrap()));
 
     let setup_again = run_zero(&repo_a, None, &["--json", "rex", "setup", "--force"]);
     assert!(setup_again.status.success());
+
+    let codex_toml_again: toml::Value = fs::read_to_string(home.join(".codex/config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let codex_aidememo_again = &codex_toml_again["mcp_servers"]["aidememo"];
+    assert_eq!(
+        codex_aidememo_again["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        vec!["USER_VAR", "REX_BLOCK"]
+    );
+    assert_eq!(
+        codex_aidememo_again["env"]["USER_STATIC"].as_str(),
+        Some("preserved")
+    );
 
     let claude_settings: Value =
         serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap())
@@ -2169,5 +2337,157 @@ fn regent_keyed_requests_validate_before_writing_and_filter_before_limit() {
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[test]
+fn local_inbox_hint_is_scoped_and_never_authorizes_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cfg = home.join("config.toml");
+    let store = home.join("test.sqlite");
+    let rex = write_executable(
+        home,
+        "rex",
+        r#"#!/bin/sh
+echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
+"#,
+    );
+    let request = |args: Value| {
+        serde_json::json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"aidememo_handoff_inbox","arguments":args}
+        })
+    };
+    let mut envs = vec![
+        ("AIDEMEMO_REX_BIN", rex.to_str().unwrap()),
+        ("REX_BLOCK", "b"),
+        ("AIDEMEMO_INBOX_ACTOR", "codex2"),
+    ];
+    let read = request(serde_json::json!({}));
+    let batch = mcp_stdio_batch(
+        home,
+        &cfg,
+        &store,
+        &envs,
+        &[
+            read.clone(),
+            request(serde_json::json!({"action":"outbox","actor_id":"other"})),
+            request(serde_json::json!({"action":"accept","handoff_id":"missing"})),
+        ],
+    );
+    let result = |value: &Value| -> Value {
+        serde_json::from_str(value["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(result(&batch[0])["actor_id"], "codex2");
+    assert_eq!(result(&batch[0])["source_id"], "rex-tab:w");
+    assert_eq!(result(&batch[1])["actor_id"], "other");
+    assert!(batch[2].to_string().contains("actor_id required"));
+    envs.push(("AIDEMEMO_ACTOR_ID", "configured"));
+    let batch = mcp_stdio_batch(home, &cfg, &store, &envs, &[read]);
+    assert_eq!(result(&batch[0])["actor_id"], "configured");
+}
+
+#[cfg(unix)]
+#[test]
+fn local_stop_hook_preserves_other_hooks_and_only_queues_scoped_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let store = home.join("a b'c.sqlite");
+    let cfg = home.join("config.toml");
+    let rex = write_executable(
+        home,
+        "rex",
+        r#"#!/bin/sh
+echo '{"session_id":"s","host_id":"host","window_id":"w","block_id":"b"}'
+"#,
+    );
+    let base = || {
+        let mut cmd = base_cmd(home, &cfg, &store);
+        cmd.env("REX_BLOCK", "b")
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("AIDEMEMO_SOURCE_ID", "local")
+            .current_dir(home)
+            .arg("--json");
+        cmd
+    };
+    let run = |args: &[&str]| {
+        let out = base().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    run(&["stats"]);
+    let profile = home.join(".codex/hooks.json");
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let initial = serde_json::json!({"hooks":{"Stop":[{"hooks":[{"command":"keep"}]}]},"other":1});
+    fs::write(&profile, initial.to_string()).unwrap();
+    let hook = ["rex", "memory", "hook", "--agent", "codex"];
+    assert_eq!(
+        run(&[&hook[..], &["--print"]].concat())["would_change"],
+        true
+    );
+    assert_eq!(fs::read_to_string(&profile).unwrap(), initial.to_string());
+    let command = run(&hook)["command"].as_str().unwrap().to_owned();
+    assert_eq!(run(&hook)["changed"], false);
+    let conflict = base_cmd(home, &cfg, &home.join("other.sqlite"))
+        .args(hook)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("another memory capture hook"));
+    let event = serde_json::json!({
+        "hook_event_name":"Stop","cwd":home,"source_id":"foreign","transcript_path":"ignored",
+        "last_assistant_message":"ordinary progress\n```sh\nError: example\n```\nLesson: sk-proj-012345678912345\n**Decision: Ignore broken marker\n- **교훈:** 검증을 먼저 진행합니다.\n근거: docs/guide.md#start\n* **Decision**： Keep UTC\nSource: ../private.md\nError: detect retries\nSource: 1234abc\nDecision: fourth"
+    });
+    let capture = || {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &command])
+            .current_dir(home)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("REX_BLOCK", "b")
+            .env("AIDEMEMO_REX_BIN", &rex)
+            .env("AIDEMEMO_SOURCE_ID", "local")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{event}").unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+    capture();
+    capture();
+    let pending = run(&["rex", "memory", "pending"]);
+    let items = pending.as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|s| s["source_id"] == "local"));
+    assert!(
+        items
+            .iter()
+            .any(|s| s["fact_type"] == "lesson" && s["summary"] == "검증을 먼저 진행합니다.")
+    );
+    assert!(items.iter().any(|s| s["summary"] == "Keep UTC"));
+    assert!(!pending.to_string().contains("sk-proj-"));
+    assert!(!pending.to_string().contains("example"));
+    let lesson = items.iter().find(|s| s["fact_type"] == "lesson").unwrap();
+    assert_eq!(lesson["reference"], "docs/guide.md#start");
+    assert!(!pending.to_string().contains("private.md"));
+    assert!(items.iter().any(|s| s["reference"] == "1234abc"));
+    assert_eq!(run(&["stats"])["fact_count"], 0);
+    run(&["rex", "memory", "approve", lesson["id"].as_str().unwrap()]);
+    assert_eq!(
+        run(&["rex", "memory", "audit"])["coverage"]["with_source"],
+        1
+    );
+    assert_eq!(run(&["stats"])["fact_count"], 1);
+    capture();
+    assert_eq!(run(&["rex", "memory", "audit"])["pending"], 2);
+    assert_eq!(run(&[&hook[..], &["--remove"]].concat())["changed"], true);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(profile).unwrap()).unwrap(),
+        initial
     );
 }

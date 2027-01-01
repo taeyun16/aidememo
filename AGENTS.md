@@ -446,10 +446,11 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
 (**Host → Session → Tab → Pane**) using `REX_BLOCK` for live pane scoping:
 
 - `aidememo rex setup [--force]` — host bootstrap: installs `~/.config/rex/aidememo.lua`
-  (8 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
+  (12 palette actions + OSC 7577 resume trust rules) and `aidememo-events.lua`,
   promotes default `store.path` to `~/.aidememo/store.sqlite` with
   `store.lock_retry_ms = 5000`, installs skills/MCP (`claude mcp add -s user`),
   and registers `SessionStart` hooks (`aidememo rex session-start`).
+- `aidememo rex memory connections` — inspect local Codex and Claude turn states and direct AideMemo executables. The Check Agent MCP palette action offers optional resume instructions when idle.
 - `$REX_BLOCK` scoping — with `rex.tab_isolation = true` (default), `REX_BLOCK`
   resolves `host_id::window_id` in `~/.aidememo/rex-sessions.json` so writes bind
   to the active tab's primary namespace (`rex-tab:<window_id>`) while reads
@@ -461,6 +462,9 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
     without breaking memory continuity or `source_id`.
   - `aidememo rex link [TARGET_TAB | --session S | --group G]` / `unlink` —
     symmetrically share read visibility across tabs, sessions, or groups.
+- Registered workspaces and their `--worktree` paths use the deepest matching project on the same store unless a higher-priority source or binding applies. The tab source is the fallback.
+- On Unix, inspect `aidememo rex memory context` and `aidememo rex memory pending` before approving a suggestion. Use `aidememo rex memory approve --local-only ID` to exclude a new fact from project sharing.
+- `aidememo rex share status` reports selective two-machine sharing independently of `rex.role`. Use `aidememo rex share sync` on the client. Full-store sync bypasses these project filters. See [Rex setup](docs/REX.md).
 - Multi-host cluster commands:
   - `aidememo rex hosts [--probe]` — inspect known hosts or probe CPU load, free
     RAM, reachability, and active panes for `--rex-host auto` offloading.
@@ -468,8 +472,8 @@ AideMemo integrates with Rex (`>= 1.0.1`) across the 4-tier hierarchy
     `mcp-serve` and generate a bearer token for Primary mode.
   - `aidememo rex join [--rex-host H --port P --tunnel] --token-file PATH` —
     join a Primary host (optionally via Rex SSH tunnel) as a Client.
-  - `aidememo rex sync` / `aidememo rex leave` — pull incremental updates from
-    the configured Primary or reset `rex.role` back to `local`.
+  - `aidememo rex sync` / `aidememo rex leave` — push and pull incremental updates for all sources
+    or reset `rex.role` back to `local`.
 
 ## MCP integration
 
@@ -529,6 +533,11 @@ should lead with the core 7; the rest are there when needed.
 Tool schemas live in `crates/aidememo-cli/src/cmd/mcp/mcp_tools/schemas.json`. The deprecated
 `aidememo_lint` and `aidememo_backlinks` tools were removed in favour of
 `aidememo_doctor` and `aidememo_traverse(direction:"reverse")`.
+
+Local Rex stdio also offers `aidememo_memory_suggest` for a verified, reusable
+finding. Supply a short summary, fact_type and optional checked source. Review
+in Rex before saving. Older sessions can use `aidememo rex memory suggest`
+after checking the write scope. Skip routine updates and duplicate proposals.
 
 ### Agent-UX cheatsheet (Tier A+B additions)
 

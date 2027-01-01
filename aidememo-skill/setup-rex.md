@@ -42,7 +42,9 @@ This single command:
 2. Promotes the default unconfigured store to `~/.aidememo/store.sqlite` (and sets `store.lock_retry_ms = 5000`) so CLI and MCP across every Rex tab/repo share one SQLite WAL ledger while isolating each tab to `rex-tab:<window_id>`.
 3. Auto-detects installed agents (`claude`, `codex`, `cursor`, `opencode`, `antigravity`, `pi`, etc.), installs the bundled skill (`~/.agents/skills/aidememo` + agent skill dirs), registers MCP (`claude mcp add -s user` so all tabs see it), and installs `SessionStart` hooks for Claude Code and Codex running `aidememo rex session-start`.
 
-For already-open interactive agent panes, run `/mcp` reconnect or the `AideMemo: Prime Current Agent Pane` palette action (`aidememo_prime_pane`), or let `rex` resume them cleanly.
+Use **View Pane Memory** in an open pane. **Prime Current Agent Pane** sends a prompt. Use the client's reconnect command to reload MCP.
+
+Open **Review Memory…** for suggestions or **Project Sharing…** for pair status. Use `aidememo rex share sync` on the client for selected projects. `aidememo rex sync` exchanges changes for all sources both ways. See the [setup guide](../docs/REX.md).
 
 To check or reload manually:
 
@@ -51,9 +53,10 @@ rex config check
 rex config reload
 ```
 
-This adds eight command-palette actions (`aidememo_search`, `aidememo_remember`,
+This adds twelve command-palette actions (`aidememo_search`, `aidememo_remember`,
 `aidememo_handoff_board`, `aidememo_session_canvas`, `aidememo_workspace`,
-`aidememo_tab_link`, `aidememo_hosts`, `aidememo_prime_pane`) and
+`aidememo_tab_link`, `aidememo_hosts`, `aidememo_pane_context`, `aidememo_agent_mcp`,
+`aidememo_project_share`, `aidememo_review_memory`, `aidememo_prime_pane`) and
 `resume.trust.aidememo_*` rules for `watch`, `mcp-serve`, and `pending review`.
 `aidememo.lua` forwards `REX_BLOCK` when running `aidememo` from palette actions
 so Tab-scoped commands resolve the active pane accurately.

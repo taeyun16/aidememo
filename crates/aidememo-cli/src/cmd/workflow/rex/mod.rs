@@ -2,7 +2,10 @@
 
 pub mod bootstrap;
 pub mod cluster;
+pub mod memory;
 pub mod sessions;
+#[cfg(unix)]
+mod share;
 pub mod topology;
 
 pub use self::bootstrap::{claude_settings_path, codex_hooks_path, is_aidememo_hook_item};
@@ -35,10 +38,43 @@ use std::process::Command;
 
 const REX_INIT_BEGIN: &str = "-- BEGIN aidememo-rex";
 const REX_INIT_END: &str = "-- END aidememo-rex";
-const REX_INIT_BLOCK: &str = "-- BEGIN aidememo-rex\nrequire(\"aidememo\")\n-- END aidememo-rex";
+// Rex may be launched by the GUI without the shell's PATH. Keep the configured
+// Rex symlink intact so it continues to follow Rex updates.
+fn rex_init_block() -> Result<String, AideMemoError> {
+    let binary = std::env::current_exe().map_err(|e| internal_err("resolve aidememo", e))?;
+    let rex = PathBuf::from(rex_binary());
+    let rex = if rex.is_absolute() {
+        rex
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join(&rex))
+            .find(|p| p.is_file())
+            .unwrap_or(rex)
+    };
+    let quote = |path: &Path| {
+        serde_json::to_string(path).map_err(|e| internal_err("quote Rex executable path", e))
+    };
+    Ok(format!(
+        r#"{REX_INIT_BEGIN}
+local aidememo = require("aidememo")
+aidememo.binary = {}
+aidememo.rex_binary = {}
+{REX_INIT_END}"#,
+        quote(&binary)?,
+        quote(&rex)?
+    ))
+}
 
 #[derive(Debug, Clone, Bpaf)]
 pub enum RexSub {
+    /// Share selected project memories over a private Rex Unix socket
+    #[cfg(unix)]
+    #[bpaf(command("share"))]
+    Share(#[bpaf(external(share::share_sub))] share::ShareSub),
+    /// Manage shared local Rex memory and review explicit memory suggestions
+    #[bpaf(command("memory"))]
+    Memory(#[bpaf(external(memory::memory_sub))] memory::MemorySub),
     /// Show Rex integration status, active session binding, and Lua setup state
     #[bpaf(command("status"))]
     Status,
@@ -100,6 +136,9 @@ pub enum RexSub {
     /// Install Rex Lua integration, host shared store, agent skills/MCP, and SessionStart hooks
     #[bpaf(command("setup"))]
     Setup {
+        /// Start the local Rex memory watcher after setup (Unix)
+        #[bpaf(long("memory"), switch)]
+        memory: bool,
         /// Overwrite existing Aidememo Rex Lua integration and agent registrations
         #[bpaf(long("force"), short('f'), switch)]
         force: bool,
@@ -234,7 +273,7 @@ pub enum RexSub {
     /// Leave the Primary cluster and reset rex.role to local
     #[bpaf(command("leave"))]
     Leave,
-    /// Pull incremental updates from the configured Primary server into the local cache
+    /// Push and pull incremental changes for all sources with the configured Primary
     #[bpaf(command("sync"))]
     Sync,
 }
@@ -293,6 +332,9 @@ pub fn run_rex(
     json: bool,
 ) -> Result<String, AideMemoError> {
     match sub {
+        #[cfg(unix)]
+        RexSub::Share(sub) => share::run(sub, store_path, &config),
+        RexSub::Memory(sub) => memory::run(sub, store_path, &config, json),
         RexSub::Status => run_status(store_path, &config, json),
         RexSub::Bind {
             rex_session,
@@ -594,6 +636,7 @@ pub struct LuaSetupReport {
     module_path: String,
     events_path: String,
     init_path: String,
+    init_block: String,
     module_written: bool,
     events_written: bool,
     config_check: String,
@@ -612,8 +655,8 @@ impl LuaSetupReport {
     pub fn init_path(&self) -> &str {
         &self.init_path
     }
-    pub fn init_block(&self) -> &'static str {
-        REX_INIT_BLOCK
+    pub fn init_block(&self) -> &str {
+        &self.init_block
     }
     pub fn module_written(&self) -> bool {
         self.module_written
@@ -639,7 +682,8 @@ pub fn setup_lua_integration(
         rex_dir.join("init.lua"),
     );
     let existing_init = std::fs::read_to_string(&init_path).unwrap_or_default();
-    let updated_init = upsert_rex_init_lua(&existing_init);
+    let init_block = rex_init_block()?;
+    let updated_init = upsert_rex_init_lua(&existing_init, &init_block);
     let (module_written, events_written, config_check) = if print {
         (false, false, String::new())
     } else {
@@ -658,6 +702,7 @@ pub fn setup_lua_integration(
         module_path: module_path.display().to_string(),
         events_path: events_path.display().to_string(),
         init_path: init_path.display().to_string(),
+        init_block,
         module_written,
         events_written,
         config_check,
@@ -718,26 +763,26 @@ pub fn sanitize_wake_message(message: &str) -> Result<String, AideMemoError> {
     Ok(trimmed)
 }
 
-fn upsert_rex_init_lua(existing: &str) -> String {
+fn upsert_rex_init_lua(existing: &str, block: &str) -> String {
     if let Some(start) = existing.find(REX_INIT_BEGIN)
         && let Some(rel_end) = existing[start..].find(REX_INIT_END)
     {
         let end = start + rel_end + REX_INIT_END.len();
-        let mut out = format!("{}{REX_INIT_BLOCK}{}", &existing[..start], &existing[end..]);
+        let mut out = format!("{}{block}{}", &existing[..start], &existing[end..]);
         if !out.ends_with('\n') {
             out.push('\n');
         }
         return out;
     }
     if existing.trim().is_empty() {
-        return format!("{REX_INIT_BLOCK}\n");
+        return format!("{block}\n");
     }
     let sep = if existing.ends_with('\n') {
         "\n"
     } else {
         "\n\n"
     };
-    format!("{existing}{sep}{REX_INIT_BLOCK}\n")
+    format!("{existing}{sep}{block}\n")
 }
 
 fn verify_block_process(

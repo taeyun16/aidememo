@@ -59,6 +59,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "semantic")]
 use std::sync::OnceLock;
+#[cfg(feature = "semantic")]
+use std::time::{Duration, Instant};
 
 pub use config::{Config, InstallationConfig, ProjectConfig, RexConfig};
 pub use error::{AideMemoError, ErrorCategory, Result};
@@ -70,6 +72,12 @@ pub use ulid;
 use graph::Graph;
 use sqlite_store::SqliteStore;
 
+#[cfg(feature = "semantic")]
+struct CachedProvider {
+    model: Arc<dyn embedding::EmbeddingProvider>,
+    last_used: Instant,
+}
+
 /// AideMemo instance.
 ///
 /// Thread-safe, can be shared across multiple operations.
@@ -80,12 +88,9 @@ pub struct AideMemo {
     /// regardless of how the caller spelled the path.
     store_path: std::path::PathBuf,
     config: Arc<Config>,
-    /// Lazy-loaded embedding provider, reused across all search calls.
+    /// Serialize fallible initialization and timestamp updates, never inference.
     #[cfg(feature = "semantic")]
-    provider: OnceLock<Arc<dyn embedding::EmbeddingProvider>>,
-    /// Serializes fallible provider construction.
-    #[cfg(feature = "semantic")]
-    provider_init: parking_lot::Mutex<()>,
+    provider: Arc<parking_lot::Mutex<Option<CachedProvider>>>,
     /// LRU of recently-seen query embeddings.
     #[cfg(feature = "semantic")]
     query_embed_cache: Arc<parking_lot::Mutex<lru::LruCache<String, Vec<f32>>>>,
@@ -125,9 +130,7 @@ impl AideMemo {
             store_path: path.to_path_buf(),
             config: Arc::new(config),
             #[cfg(feature = "semantic")]
-            provider: OnceLock::new(),
-            #[cfg(feature = "semantic")]
-            provider_init: parking_lot::Mutex::new(()),
+            provider: Arc::default(),
             #[cfg(feature = "semantic")]
             query_embed_cache: Arc::new(parking_lot::Mutex::new(lru::LruCache::new(
                 std::num::NonZeroUsize::new(256).expect("non-zero"),
@@ -164,6 +167,13 @@ impl AideMemo {
         let mut cfg = (*self.config).clone();
         cfg.store.path = cold_path.to_string_lossy().into_owned();
         let cold = AideMemo::open_inner(&cold_path, cfg, true)?;
+        // Both tiers have the same model configuration. Keep the indexes
+        // and fact caches separate, but load only one copy of the weights.
+        #[cfg(feature = "semantic")]
+        let cold = AideMemo {
+            provider: Arc::clone(&self.provider),
+            ..cold
+        };
         let arc = Arc::new(cold);
         *guard = Some(arc.clone());
         Ok(Some(arc))
@@ -188,6 +198,15 @@ impl AideMemo {
         };
         let _ = self.reranker.set(resolved.clone());
         resolved
+    }
+
+    /// Detect external commits on a long-lived read connection. Compare values
+    /// only on this same handle. Writes through this handle do not increment it.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot read its data version.
+    pub fn data_version(&self) -> Result<i64> {
+        self.store.read().data_version()
     }
 
     /// Execute a read-only SQL analytics query against the SQLite store.
@@ -215,26 +234,45 @@ impl AideMemo {
         self.store.read().analytics_stats()
     }
 
-    /// Lazy-load (or return) the embedding provider. Cached for the
-    /// lifetime of the AideMemo.
+    /// A failed load leaves the cache empty so a later call can retry.
     #[cfg(feature = "semantic")]
     fn embed_provider(&self) -> Result<Arc<dyn embedding::EmbeddingProvider>> {
-        if let Some(p) = self.provider.get() {
-            return Ok(p.clone());
+        let mut slot = self.provider.lock();
+        if let Some(cached) = slot.as_mut() {
+            cached.last_used = Instant::now();
+            return Ok(Arc::clone(&cached.model));
         }
-        let _init_guard = self.provider_init.lock();
-        if let Some(p) = self.provider.get() {
-            return Ok(p.clone());
+        let model = Arc::from(embedding::load_provider(&self.config)?);
+        *slot = Some(CachedProvider {
+            model: Arc::clone(&model),
+            last_used: Instant::now(),
+        });
+        Ok(model)
+    }
+
+    /// Return the model's remaining idle budget, or None if no model is cached.
+    /// A shared process can retire at expiry to reclaim allocator pages as well.
+    #[cfg(feature = "semantic")]
+    pub fn embedding_idle_remaining(&self, idle: Duration) -> Option<Duration> {
+        let slot = self.provider.lock();
+        Some(idle.saturating_sub(slot.as_ref()?.last_used.elapsed()))
+    }
+
+    /// Drop idle embedding models between requests, retaining the store and indexes.
+    /// Returns the time until the next expiry, or None if no timer is needed.
+    /// Both tiers refresh the same deadline. Active users retain their Arc.
+    #[cfg(feature = "semantic")]
+    pub fn release_idle_embeddings(&mut self, idle: Duration) -> Option<Duration> {
+        let mut slot = self.provider.lock();
+        let remaining = idle.saturating_sub(slot.as_ref()?.last_used.elapsed());
+        if !remaining.is_zero() {
+            return Some(remaining);
         }
-        let provider: Arc<dyn embedding::EmbeddingProvider> =
-            Arc::from(embedding::load_provider(&self.config)?);
-        // Construction is serialized above, so publication cannot race.
-        let _ = self.provider.set(provider);
-        Ok(self
-            .provider
-            .get()
-            .expect("just set or already populated")
-            .clone())
+        let expired = slot.take();
+        drop(slot);
+        drop(expired);
+        tracing::debug!("released idle embedding provider");
+        None
     }
 
     /// Where the HNSW sidecar lives. Sits next to the store file
@@ -899,6 +937,21 @@ impl AideMemo {
         store.fact_archive_to(&mut cold_store, &hot_ids)
     }
 
+    /// Link two current facts in the same source only if both still match
+    /// the caller's snapshots. A pinned predecessor is always protected.
+    ///
+    /// # Errors
+    /// Returns an error if either fact is missing or the transaction fails.
+    pub fn supersede_if_unchanged(
+        &self,
+        previous: &types::FactRecord,
+        replacement: &types::FactRecord,
+    ) -> Result<bool> {
+        self.store
+            .write()
+            .supersede_if_unchanged(previous, replacement)
+    }
+
     /// Mark `old_id` as superseded by `new_id`. Sets `old.superseded_at = now`
     /// and `old.superseded_by = new_id`. Errors if either ID doesn't exist or
     /// `old_id` is already superseded.
@@ -947,6 +1000,18 @@ impl AideMemo {
     /// List facts with options.
     pub fn fact_list(&self, opts: FactListOpts) -> Result<Vec<FactRecord>> {
         self.store.read().fact_list(opts)
+    }
+
+    /// Apply the time ordering before pagination. Ordinary fact_list keeps its
+    /// stable id order for exports, sync and clients using offsets.
+    pub fn recent_facts(&self, mut opts: FactListOpts) -> Result<Vec<FactRecord>> {
+        let offset = std::mem::take(&mut opts.offset);
+        let limit = opts.limit.take().unwrap_or(usize::MAX);
+        let mut facts = self.fact_list(opts)?;
+        facts.sort_unstable_by_key(|f| {
+            std::cmp::Reverse((f.observed_at.unwrap_or(f.created_at), f.created_at, f.id.0))
+        });
+        Ok(facts.into_iter().skip(offset).take(limit).collect())
     }
 
     /// Count facts with `superseded_at` set. Used by `aidememo doctor` to
@@ -1217,6 +1282,27 @@ impl AideMemo {
             tracing::debug!(reason = "bm25_only", "lazy fast path");
             return self.search(query, opts);
         }
+        // A new Rex tab often has no facts yet. Check actual scope membership,
+        // never BM25 hits: semantic search can find facts with no keyword overlap.
+        if matches!(self.config.model.provider.trim(), "" | "model2vec")
+            && !self
+                .store
+                .read()
+                .has_facts_in_scope(opts.source_id.as_deref())?
+        {
+            if opts.include_archive
+                && let Some(cold) = self.cold()?
+            {
+                return cold.hybrid_search(
+                    query,
+                    SearchOpts {
+                        include_archive: false,
+                        ..opts
+                    },
+                );
+            }
+            return Ok(Vec::new());
+        }
         let provider_start = std::time::Instant::now();
         let provider = self.embed_provider()?;
         tracing::debug!(
@@ -1400,7 +1486,7 @@ impl AideMemo {
                 },
                 source_id,
             )?;
-            let recent = self.fact_list(FactListOpts {
+            let recent = self.recent_facts(FactListOpts {
                 entity_id: Some(e.id),
                 limit: Some(recent_limit),
                 since: recent_since,
@@ -1571,3 +1657,78 @@ pub use types::{
 
 #[cfg(feature = "semantic")]
 pub use types::VectorRecord;
+
+#[cfg(all(test, feature = "semantic"))]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn empty_scope_skips_model_but_linked_and_archived_facts_still_need_it() -> Result<()> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = Config::default();
+        cfg.model.name = "absent-model".into();
+        cfg.model.cache_dir = dir.path().display().to_string();
+        cfg.model.auto_download = false;
+        let wiki = AideMemo::open(&dir.path().join("test.sqlite"), cfg)?;
+        let search = |scope: &str, include_archive| {
+            wiki.hybrid_search(
+                "unrelated",
+                SearchOpts {
+                    source_id: Some(scope.into()),
+                    include_archive,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(search("", false)?.is_empty());
+        let fact = || FactInput {
+            content: "a visible fact".into(),
+            source_id: Some("one".into()),
+            ..Default::default()
+        };
+        wiki.cold()?.expect("archive").fact_add(fact())?;
+        assert!(search("one", false)?.is_empty());
+        assert!(matches!(
+            search("one", true),
+            Err(AideMemoError::ModelNotFound { .. })
+        ));
+        wiki.fact_add(fact())?;
+        assert!(search("two", true)?.is_empty());
+        for scope in ["one", "two | one", " | "] {
+            assert!(matches!(
+                search(scope, false),
+                Err(AideMemoError::ModelNotFound { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn idle_eviction_releases_hot_and_archive_models_and_allows_reload() -> Result<()> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Construct a lightweight provider without sending an HTTP request.
+        let mut cfg = Config::default();
+        cfg.model.provider = "openai".into();
+        cfg.model.endpoint = "http://localhost:1".into();
+        let mut wiki = AideMemo::open(&dir.path().join("test.sqlite"), cfg)?;
+        let ttl = Duration::from_secs(300);
+        assert_eq!(wiki.release_idle_embeddings(ttl), None);
+
+        let hot = Arc::downgrade(&wiki.embed_provider()?);
+        let cold = wiki.cold()?.expect("archive");
+        let archived = Arc::downgrade(&cold.embed_provider()?);
+        assert!(hot.ptr_eq(&archived));
+        assert!(wiki.release_idle_embeddings(ttl).is_some());
+        assert!(Arc::ptr_eq(
+            &wiki.embed_provider()?,
+            &hot.upgrade().expect("cached")
+        ));
+        assert_eq!(wiki.release_idle_embeddings(Duration::ZERO), None);
+        assert!(hot.upgrade().is_none());
+        assert!(archived.upgrade().is_none());
+        assert_eq!(wiki.release_idle_embeddings(ttl), None);
+        let _ = wiki.embed_provider()?;
+        assert!(wiki.release_idle_embeddings(ttl).is_some());
+        Ok(())
+    }
+}

@@ -52,6 +52,40 @@ fn add_fact(
 }
 
 #[test]
+fn recent_facts_order_by_observation_before_limiting_within_source() {
+    let dir = tempdir().unwrap();
+    let wiki = open_wiki(&dir.path().join("recent.sqlite"));
+    for (time, source) in [(10, "app"), (30, "app"), (40, "other"), (20, "app")] {
+        wiki.fact_add(FactInput {
+            content: format!("observed {time}"),
+            observed_at: Some(time),
+            source_id: Some(source.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let opts = FactListOpts {
+        source_id: Some("app".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        wiki.recent_facts(opts.clone()).unwrap()[0].observed_at,
+        Some(30)
+    );
+    assert_eq!(
+        wiki.recent_facts(FactListOpts {
+            offset: 1,
+            ..opts.clone()
+        })
+        .unwrap()[0]
+            .observed_at,
+        Some(20)
+    );
+    assert_eq!(wiki.fact_list(opts).unwrap()[0].observed_at, Some(10));
+}
+
+#[test]
 fn source_scoped_sha256_dedup_merges_entities_within_same_source() {
     let dir = tempdir().expect("tempdir");
     let wiki = open_wiki(&dir.path().join("dedup.sqlite"));
@@ -795,4 +829,60 @@ fn fts_bm25_ignores_english_stopwords_preventing_cross_topic_leakage() {
         !hits.iter().any(|r| r.fact_id == redis_fact),
         "stopword `the`/`at` must not pull unrelated Redis fact into billing query: {hits:?}"
     );
+}
+
+#[test]
+fn korean_technical_terms_and_attached_particles_reach_scoped_english_facts() {
+    let dir = tempdir().expect("tempdir");
+    let wiki = open_wiki(&dir.path().join("ko.sqlite"));
+    let english = add_fact(
+        &wiki,
+        "PostgreSQL database backup and restore",
+        vec![],
+        Some("a"),
+    );
+    let native = add_fact(&wiki, "백업은 매일 실행", vec![], Some("a"));
+    add_fact(&wiki, "PostgreSQL backup", vec![], Some("b"));
+    let find = |q: &str| {
+        wiki.search(
+            q,
+            SearchOpts {
+                bm25_only: true,
+                source_id: Some("a".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("search")
+        .into_iter()
+        .map(|r| r.fact_id)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(find("PostgreSQL에서는"), [english]);
+    assert_eq!(find("데이터베이스를 복구하는 방법"), [english]);
+    let both = find("백업은");
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&native) && both.contains(&english));
+    assert!(find("백업관리자는").is_empty());
+    assert_eq!(find("backup"), [english]);
+}
+
+#[test]
+fn concurrent_local_change_prevents_conditional_replacement() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("race.sqlite");
+    let writer = open_wiki(&path);
+    let other = open_wiki(&path);
+    let old = writer
+        .fact_get(&add_fact(&writer, "old", vec![], Some("a")))
+        .unwrap();
+    let new = writer
+        .fact_get(&add_fact(&writer, "new", vec![], Some("a")))
+        .unwrap();
+    let foreign = writer
+        .fact_get(&add_fact(&writer, "foreign", vec![], Some("b")))
+        .unwrap();
+    assert!(!writer.supersede_if_unchanged(&old, &foreign).unwrap());
+    other.fact_pin(&old.id, true).unwrap();
+    assert!(!writer.supersede_if_unchanged(&old, &new).unwrap());
+    assert!(writer.fact_get(&old.id).unwrap().superseded_at.is_none());
 }

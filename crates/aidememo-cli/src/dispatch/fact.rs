@@ -328,6 +328,8 @@ fn fact_list(
     let until_ms = resolve_until(until.as_deref())?;
     let as_of_ms = as_of.as_deref().map(parse_iso_to_epoch_ms).transpose()?;
     let source_id = resolve_cli_source_id(source_id.as_deref(), false, path, &config);
+    let current_only =
+        as_of_ms.is_none() && crate::cmd::project::current_only(&config, source_id.as_deref());
     let simple = fact_type.is_none()
         && min_confidence.is_none()
         && since_ms.is_none()
@@ -362,7 +364,7 @@ fn fact_list(
             offset: 0,
             since: since_ms,
             until: until_ms,
-            current_only: false,
+            current_only,
             as_of: as_of_ms,
         })?;
         output::format_fact_list(&facts, &wiki, fmt(json))
